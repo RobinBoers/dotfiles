@@ -543,7 +543,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     echo "COMMANDS"
     echo "  <path>                    Print the primary secret."
     echo "  add <path> [proto]        Create an entry from a proto, or the directory's default, in \$EDITOR."
-    echo "  gen <path> [length]       Generate a pass, then continue as add."
+    echo "  gen [path [length]]       Generate a password, storing it if a path is given."
     echo "  edit <path>               Edit an entry in \$EDITOR, validating the format."
     echo "  sync                      Pull and push every store, or only the one given with -s."
     echo "  ls [path|dir/|glob]...    List entries, the whole store by default."
@@ -628,7 +628,34 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       password=${password:0:i}${letter^^}${password:i+1}
     fi
 
-    cmd-add "$1" '' "$password"
+    if [ -z "$1" ]; then
+      emit "$copy" "$qr" "$password"
+      return
+    fi
+
+    use-store "$store"
+    sandbox "$1"
+
+    path=${1#./}
+
+    if exists "$path"; then
+      prompt -n "Replace password of $path?" || exit 1
+
+      content=$(decrypt "$SEC_STORE/$path.gpg")
+
+      content=$(printf '%s\n' "$content" | password=$password awk '
+        !body && /^pass!?:/ { $0 = substr($0, 1, index($0, ":")) " " ENVIRON["password"]; found = 1 }
+        /^$/ { body = 1 }
+        1
+        END { exit !found }
+      ') || err "$path has no 'pass' field"
+
+      printf '%s\n' "$content" | encrypt "$SEC_STORE/$path.gpg"
+      commit "Replace password of $path with a generated one." "$path.gpg"
+    else
+      cmd-add "$path" '' "$password"
+    fi
+
     [ "$copy$qr" = 00 ] || emit "$copy" "$qr" "$password"
   }
 
@@ -1018,15 +1045,11 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
 
     gen)
-      if [ "$argc" -lt 2 ]; then
-        err 'gen: missing path'
-      fi
-
       if [ "$argc" -gt 3 ]; then
         err "gen: unexpected argument '${argv[3]}'"
       fi
 
-      cmd-gen "${argv[1]}" "${argv[2]:-}"
+      cmd-gen "${argv[1]:-}" "${argv[2]:-}"
       ;;
 
     edit)
