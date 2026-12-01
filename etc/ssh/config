@@ -2,6 +2,9 @@ AddKeysToAgent yes
 StrictHostKeyChecking accept-new
 IgnoreUnknown WarnWeakCrypto
 WarnWeakCrypto no
+ControlMaster auto
+ControlPath ~/.ssh/cm-%C
+ControlPersist 60
 
 Host s11
   User robinb
