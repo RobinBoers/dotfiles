@@ -817,7 +817,7 @@ do_deploy() {
       label="$name"
       [ $DRY_RUN -eq 1 ] && label="$name (DRY RUN)"
 
-      flags=(-ciavuP --no-times --no-group --chmod=Dg+ws)
+      flags=(-ciavuP --no-times --no-group --no-perms --chmod=Dg+w --rsync-path='umask 002; rsync')
       [ $DRY_RUN -eq 1 ] && flags+=(-n)
 
       excludes=()
