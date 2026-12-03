@@ -583,7 +583,7 @@ apply_on() {
   command=$(cluster_get_or secrets '')
 
   if [ -n "$command" ]; then
-    if output=$(NODE=$1 bash -c "$command"); then
+    if output=$(for f in secrets.d/common "secrets.d/$1"; do [ ! -f "$f" ] || cat "$f"; done | bash -c "$command"); then
       printf '%s\n' "$output" | on "$host" 'umask 007; cat > /etc/lift/secrets.env'
     else
       warn "$1: continuing with stale secrets"
