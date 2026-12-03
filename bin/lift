@@ -342,7 +342,7 @@ target() {
     provision)
       if [[ ${wanted[$1]+_} ]]; then
         seen[$1]=1
-        echo "==> Recreating $1"
+        echo "==> Recreating $1 on $NODE"
         quiet docker stop "$1" || true
         quiet docker rm -f "$1" || true
         return 0
