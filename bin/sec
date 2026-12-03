@@ -14,6 +14,13 @@ umask "${SEC_UMASK:-077}"
 
 # Store helpers
 
+list-stores() {
+  for dir in "$SEC_DATA_HOME"/*/ ${SEC_STORE:+"$SEC_STORE"}; do
+    [ "$dir" != "$SEC_DATA_HOME/*/" ] || continue
+    (use-store "$dir" && printf '%s\n' "$SEC_STORE") || continue
+  done | sort -u
+}
+
 use-store() {
   dir=${1:-${SEC_STORE:-personal}}
 
@@ -27,24 +34,13 @@ use-store() {
   fi
 
   if [ ! -d "$dir" ]; then
-    err "no such store: $dir"
+    err "no such store: $dir" || return
   fi
 
   SEC_STORE=$(cd "$dir" && pwd)
 
   # Prevent git from falling through to other repositories.
   export GIT_CEILING_DIRECTORIES=${SEC_STORE%/*}
-}
-
-list-store() (
-  cd "$SEC_STORE" &&
-    find . -path ./.git -prune -o -type f -name '*.gpg' -print |
-    sed 's|^\./||; s|\.gpg$||' |
-    LC_ALL=C sort
-)
-
-exists() {
-  [ -f "$SEC_STORE/${1#./}.gpg" ]
 }
 
 sandbox() {
@@ -82,6 +78,17 @@ commit() {
 }
 
 # Entry helpers
+
+list-entries() (
+  cd "$SEC_STORE" &&
+    find . -path ./.git -prune -o -type f -name '*.gpg' -print |
+    sed 's|^\./||; s|\.gpg$||' |
+    LC_ALL=C sort
+)
+
+exists() {
+  [ -f "$SEC_STORE/${1#./}.gpg" ]
+}
 
 parse() {
   declare -g __sec__body=
@@ -135,6 +142,19 @@ get() {
   return 1
 }
 
+get-all() {
+  local i found=1
+
+  for i in "${!__sec__keys[@]}"; do
+    if [ "${__sec__keys[i]}" = "$1" ]; then
+      printf '%s\n' "${__sec__values[i]}"
+      found=0
+    fi
+  done
+
+  return "$found"
+}
+
 get-primary() {
   case $(get proto) in
     ssh) get body ;;
@@ -145,7 +165,6 @@ get-primary() {
 
 # Template helpers
 
-# The proto named in the nearest .sec-proto, from the entry's directory up to the store's root.
 default-proto() {
   parent=$(dirname "$1")
 
@@ -161,7 +180,6 @@ default-proto() {
   done
 }
 
-# Prints the template of the given proto, or of the default for the entry at $1.
 read-template() {
   proto=${2:-$(default-proto "$1")}
 
@@ -251,7 +269,7 @@ resolve() {
         ;;
     esac
 
-    [ "${#all[@]}" -gt 0 ] || mapfile -t all < <(list-store)
+    [ "${#all[@]}" -gt 0 ] || mapfile -t all < <(list-entries)
 
     for entry in "${all[@]}"; do
       [ -z "${seen[$entry]:-}" ] || continue
@@ -293,9 +311,14 @@ matches() {
 
 # Index helpers
 
+state-file() {
+  name=${2#"$SEC_DATA_HOME/"}
+
+  printf '%s/%s/%s.gpg\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1" "${name//\//%}"
+}
+
 index-file() {
-  name=${1#"$SEC_DATA_HOME/"}
-  printf '%s/sec/%s.gpg\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "${name//\//%}"
+  state-file sec "$1"
 }
 
 index-record() {
@@ -382,7 +405,7 @@ index-update() {
 
   while IFS= read -r entry; do
     [ -n "${__sec__index[$entry]+set}" ] || changed[$entry]=1
-  done < <(list-store)
+  done < <(list-entries)
 
   [ "${#changed[@]}" -lt 10 ] || echo "${0##*/}: indexing ${#changed[@]} entries" >&2
 
@@ -674,23 +697,15 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
   cmd-sync() {
     failed=0
-    dirs=("$SEC_DATA_HOME"/*/)
 
     if [ -n "$store" ]; then
       use-store "$store"
       dirs=("$SEC_STORE")
-    elif [ -n "${SEC_STORE:-}" ]; then
-      use-store
-      dirs+=("$SEC_STORE")
+    else
+      mapfile -t dirs < <(list-stores)
     fi
 
-    declare -A synced=()
-
     for dir in "${dirs[@]}"; do
-      dir=${dir%/}
-      [ -z "${synced[$dir]:-}" ] || continue
-      synced[$dir]=1
-
       [ -d "$dir/.git" ] && [ -n "$(git -C "$dir" remote)" ] || continue
 
       if ! { git -C "$dir" pull -q --rebase && git -C "$dir" push -q; }; then
@@ -842,7 +857,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     if [ -z "$old" ]; then
       commit "Initialize store for $*." .
     elif [ "$old" != "$(< "$SEC_STORE/.gpg-id")" ]; then
-      mapfile -t entries < <(list-store)
+      mapfile -t entries < <(list-entries)
 
       for entry in "${entries[@]}"; do
         decrypt "$SEC_STORE/$entry.gpg" | encrypt "$SEC_STORE/$entry.gpg"
@@ -855,9 +870,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   # Completion
 
   complete-stores() {
-    for f in "$SEC_DATA_HOME"/*/; do
-      f=${f%/}
-      printf '%s\n' "${f##*/}"
+    list-stores | while IFS= read -r dir; do
+      printf '%s\n' "${dir#"$SEC_DATA_HOME/"}"
     done
   }
 
