@@ -407,7 +407,7 @@ index-update() {
 
   declare -gA changed=()
 
-  if [ -n "$__sec__indexed" ] && git -C "$SEC_STORE" cat-file -e "$__sec__indexed^{commit}" 2>/dev/null; then
+  if [ -n "$__sec__indexed" ] && swallow git -C "$SEC_STORE" cat-file -e "$__sec__indexed^{commit}"; then
     while IFS= read -rd '' path; do
       changed[${path%.gpg}]=1
     done < <(git -C "$SEC_STORE" diff -z --name-only --no-renames "$__sec__indexed" HEAD -- '*.gpg')
@@ -993,7 +993,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         cat <<-'EOF'
 					_sec() {
 					  local -a c
-					  c=(${(f)"$(command sec complete "${(@)words[1,CURRENT]}" 2>/dev/null)"})
+					  c=(${(f)"$(swallow sec complete "${(@)words[1,CURRENT]}")"})
 					  compadd -S '' -- ${(M)c:#*/}
 					  compadd -- ${c:#*/}
 					}
@@ -1009,7 +1009,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 					  read -ra words <<< "$line"
 					  [[ $line != *[[:space:]] ]] || words+=('')
 					  cur=${words[${#words[@]}-1]}
-					  mapfile -t COMPREPLY < <(command sec complete "${words[@]}" 2>/dev/null)
+					  mapfile -t COMPREPLY < <(swallow sec complete "${words[@]}")
 					  COMPREPLY=("${COMPREPLY[@]#"${cur%"${cur##*[=:]}"}"}")
 					  [[ ${#COMPREPLY[@]} -ne 1 || ${COMPREPLY[0]} != */ ]] || compopt -o nospace
 					}
