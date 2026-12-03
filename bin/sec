@@ -58,9 +58,10 @@ check-store() {
     err "$SEC_STORE is not a git repository" || return
   fi
 
-  status=$(memo git -C "$SEC_STORE" status --porcelain) || return
+  status=$(memo git -C "$SEC_STORE" status --porcelain=v2 --branch) || return
 
-  if [ -n "$status" ]; then
+  # Lines starting with '#' are headers, any other line is a change.
+  if [[ $'\n'$status == *$'\n'[!#]* ]]; then
     err "$SEC_STORE has uncommitted changes" || return
   fi
 }
