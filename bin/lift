@@ -9,7 +9,9 @@ export TERM=xterm
 required yq
 required quiet
 required has
-required swallow
+required warn
+
+source memo
 
 NET=liftastic
 
@@ -23,20 +25,24 @@ usage() {
   echo "CLUSTER COMMANDS"
   echo "  setup          Sets up docker permissions and networking for remote builds,"
   echo "                 and installs single-node cluster unless already part of one."
-  echo "  apply          Applies the given cluster configuration."
+  echo "  apply          Applies the given cluster configuration to every node."
   echo "  status         Shows applied cluster revision per node."
   echo "  where          Lookup containers on every node."
-  echo "  dispatch       Ensures all containers are up on every node."
-  echo "  provision      Recreates the given containers on their nodes."
-  echo "  docker         Executes docker commands on a node."
+  echo
+  echo "NODE COMMANDS"
+  echo "  provision      Recreates the given containers."
+  echo "  dispatch       Ensures all containers are up."
+  echo "  docker         Executes docker commands."
+
   echo
   echo "PROJECT COMMANDS"
   echo "  launch         Interactively creates Liftfile."
-  echo "  deploy         Builds and provisions containers, or syncs static files to every node."
+  echo "  deploy         Builds and provisions containers or syncs static files."
   echo
   echo "GENERAL OPTIONS"
   echo "  -h, --help          Show this help."
   echo "  -c, --cluster       Use specific cluster."
+  echo "  -H, --host          Use specific node."
   echo
   exit 0
 }
@@ -101,6 +107,9 @@ global_get() {
     try_key "$DELEGATE_FILE" .$1 && return
   fi
 
+  printf -v query '.defaults["%s"].%s' "$(cluster)" "$1"
+  try_key "$CONFIG_HOME/lift.yml" "$query" && return
+
   try_key $CONFIG_HOME/lift.yml .$1 && return
 
   err "$1 config cannot be resolved"
@@ -118,6 +127,9 @@ global_get_or() {
   if [ -n "${DELEGATE_FILE:-}" ]; then
     try_key "$DELEGATE_FILE" .$1 && return
   fi
+
+  printf -v query '.defaults["%s"].%s' "$(cluster)" "$1"
+  try_key "$CONFIG_HOME/lift.yml" "$query" && return
 
   try_key $CONFIG_HOME/lift.yml .$1 && return
 
@@ -159,17 +171,23 @@ cluster() {
   fi
 
   try_key Liftfile .cluster && return
-  try_key "$CONFIG_HOME/lift.yml" .default && return
+  try_key "$CONFIG_HOME/lift.yml" '.defaults // {} | keys | .[0]' && return
 
-  if ! clusters=$(try_key "$CONFIG_HOME/lift.yml" '.clusters[] | key'); then
-    err "no clusters configured"
-  fi
+  err "no cluster, use -c"
+}
 
-  if [ "$(echo "$clusters" | wc -l)" -ne 1 ]; then
-    err "no default cluster, use -c"
-  fi
+discover() {
+  name=$(cluster)
+  hosts=$(srv "$name")
 
-  echo "$clusters"
+  for host in ${hosts:-$name}; do
+    if config=$(on "$host" 'cat /etc/lift/cluster.yml'); then
+      printf '%s\n' "$config"
+      return
+    fi
+  done
+
+  err "$name: no reachable entry point"
 }
 
 srv() {
@@ -186,6 +204,40 @@ srv() {
   fi | sort -k1,1n -k2,2nr | awk '$1 ~ /^[0-9]+$/ { sub(/\.$/, "", $4); print $4 }' || true
 }
 
+runner() {
+  if [ -n "${LIFT_HOST:-}" ]; then
+    echo "$LIFT_HOST"
+    return
+  fi
+
+  if [ "$LIFT_LOCAL" = 1 ]; then
+    echo local
+    return
+  fi
+
+  default=$(global_get_or runner '')
+
+  if [ -n "$default" ]; then
+    echo "$default"
+    return
+  fi
+
+  err "no runner, use -H or set one in defaults"
+}
+
+builder() {
+  for node in $(global_get_or builder '') $(cluster_get_or 'builders[]' ''); do
+    if is_reachable "$node"; then
+      echo "$node"
+      return
+    fi
+
+    warn "builder $node is unreachable"
+  done
+
+  err "no reachable builder"
+}
+
 # Cluster helpers
 
 nodes() {
@@ -193,22 +245,6 @@ nodes() {
   try_key "$CLUSTERFILE" '.nodes[] | key' && return
 
   err "Clusterfile: no nodes"
-}
-
-default_node() {
-  if [ -n "$DEFAULT_NODE" ]; then
-    is_node "$DEFAULT_NODE" || err "$DEFAULT_NODE: no such node"
-    echo "$DEFAULT_NODE"
-    return
-  fi
-
-  nodes=$(nodes)
-
-  if [ "$(echo "$nodes" | wc -l)" -ne 1 ]; then
-    err "cluster has several nodes"
-  fi
-
-  echo "$nodes"
 }
 
 is_node() {
@@ -243,34 +279,12 @@ path_join() {
 
 # Transport helpers
 
-remote_keys() {
-  ssh -v -o BatchMode=yes -o ConnectTimeout=5 -o PreferredAuthentications=none "$1" true 2>&1 \
-    | awk '/Server host key:/{sub(/\r$/, ""); print $NF}'
-}
-
-own_keys() {
-  for k in /etc/ssh/ssh_host_*_key.pub; do swallow ssh-keygen -lf "$k"; done \
-    | awk '{print $2}'
-}
-
-is_self() {
-  grep -qxFf <(own_keys) <(remote_keys "$1")
-}
-
-declare -A seen
-
 is_local() {
-  [[ $1 == local || $1 == *@local ]] && return 0
-
-  if [ -z "${seen[$1]+_}" ]; then
-    is_self "$1" && seen[$1]=1 || seen[$1]=0
-  fi
-
-  [ "${seen[$1]}" = 1 ]
+  [ "$1" = local ]
 }
 
 is_same() {
-  [ "$1" = "$2" ] || { is_local "$1" && is_local "$2"; }
+  [ "${1#*@}" = "${2#*@}" ]
 }
 
 is_reachable() {
@@ -278,23 +292,12 @@ is_reachable() {
 }
 
 at() {
-  host=$(node_get "$1" host)
-  user=$(node_get_or "$1" user '')
-
-  if [ -z "$user" ] || [[ $host == *@* ]]; then
-    echo "$host"
-  else
-    echo "$user@$host"
-  fi
+  node_get "$1" host
 }
 
 on() {
   if is_local "$1"; then
-    if [[ $1 == *@* ]] && [ "${1%@*}" != "$(id -un)" ]; then
-      env -C / sudo -u "${1%@*}" -H bash -l -c "$2" lift
-    else
-      bash -l -c "$2" lift
-    fi
+    bash -l -c "$2" lift
   else
     tty=-T
     [ -t 0 ] && [ -t 1 ] && tty=-t
@@ -339,7 +342,8 @@ target() {
       ;;
 
     provision)
-      if [[ ${wanted[$1]+_}${wanted[$1@$NODE]+_} ]]; then
+      if [[ ${wanted[$1]+_} ]]; then
+        seen[$1]=1
         echo "==> Recreating $1"
         quiet docker stop "$1" || true
         quiet docker rm -f "$1" || true
@@ -351,20 +355,14 @@ target() {
   return 1
 }
 
-containers() {
-  source /etc/lift/cluster.env
-
-  for f in /etc/lift/containers.d/*; do
+bootstrap() {
+  for f in /etc/lift/*.env /etc/lift/bootstrap.d/*; do
     source "$f"
   done
-}
 
-orphans() {
-  MODE=probe
-
-  docker ps -a --format '{{.Names}}' \
-    | { grep -vxFf <(containers | cut -d' ' -f1) || true; } \
-    | while read -r c; do warn "container $c is not declared"; done
+  for name in "${!wanted[@]}"; do
+    [ -n "${seen[$name]:-}" ] || warn "$name: not declared on $NODE"
+  done
 }
 
 initialize_system() {
@@ -405,11 +403,11 @@ initialize_system() {
     echo "Assigned docker socket ownership."
   fi
 
-  if [ ! -d /etc/lift/containers.d ]; then
-    sudo mkdir -p /etc/lift/containers.d
-    sudo chown root:docker /etc/lift /etc/lift/containers.d
-    sudo chmod 2775 /etc/lift /etc/lift/containers.d
-    echo "Created lift containers.d filesystem."
+  if [ ! -d /etc/lift/bootstrap.d ]; then
+    sudo mkdir -p /etc/lift/bootstrap.d
+    sudo chown root:docker /etc/lift /etc/lift/bootstrap.d
+    sudo chmod 2775 /etc/lift /etc/lift/bootstrap.d
+    echo "Created lift bootstrap.d filesystem."
   fi
 }
 
@@ -436,7 +434,7 @@ prelude() {
 		warn() { echo >&2 "lift: warning: $1"; }
 	EOF
 
-  declare -f target containers orphans initialize_system initialize_network
+  declare -f target bootstrap initialize_system initialize_network
 }
 
 payload() {
@@ -444,10 +442,10 @@ payload() {
 
   printf 'MODE=%q\n' "$1"
   printf 'declare -A wanted=('
-  [ $# -gt 1 ] && printf '[%q]=1 ' "${@:2}"
-  echo ')'
-
-  echo containers
+  [ $# -lt 2 ] || printf '[%q]=1 ' "${@:2}"
+  printf ')\n'
+  printf 'declare -A seen=()\n'
+  printf 'bootstrap\n'
 }
 
 run_on() {
@@ -473,6 +471,7 @@ setup() {
 
   clusterfile=$(cat <<-EOF
 	net: $NET
+	builders: [$host]
 	runners:
 	  $node:
 	    host: $host
@@ -507,12 +506,10 @@ setup() {
 
 apply() {
   yes=0
-  selected=''
 
   while [ $# -gt 0 ]; do
     case "$1" in
       -y) yes=1; shift ;;
-      @*) selected=${1#@}; shift ;;
       *) err "unknown option '$1'" ;;
     esac
   done
@@ -537,13 +534,9 @@ apply() {
     err "Clusterfile: a node cannot be named common"
   fi
 
-  if [ -n "$selected" ] && ! is_node "$selected"; then
-    err "$selected: no such node"
-  fi
-
   for node in $(nodes); do
-    if [ ! -f "containers.d/$node" ]; then
-      err "containers.d/$node: no such file or directory"
+    if [ ! -f "bootstrap.d/$node" ]; then
+      err "bootstrap.d/$node: no such file or directory"
     fi
   done
 
@@ -558,19 +551,19 @@ apply() {
         err "$f: expected 'common' or a node"
       fi
 
-      if [ "$dir" = containers.d ] && ! bash -n "$f"; then
+      if [ "$dir" = bootstrap.d ] && ! bash -n "$f"; then
         err "$f: syntax error"
       fi
     done
   done
 
-  each "${selected:-$(nodes | xargs)}" apply_on "$rev"
+  each "$(nodes | xargs)" apply_on "$rev"
 
   if [ -f Liftfile ]; then
     if [ $yes -eq 1 ]; then
-      deploy -y ${selected:+"@$selected"}
+      deploy -y
     elif prompt -y "Deploy Liftfile too?"; then
-      deploy ${selected:+"@$selected"}
+      deploy
     fi
   fi
 }
@@ -590,6 +583,16 @@ apply_on() {
     prelude
     echo initialize_system
   )"
+
+  command=$(cluster_get_or secrets '')
+
+  if [ -n "$command" ]; then
+    if output=$(NODE=$1 bash -c "$command"); then
+      printf '%s\n' "$output" | on "$host" 'umask 007; cat > /etc/lift/secrets.env'
+    else
+      warn "$1: continuing with stale secrets"
+    fi
+  fi
 
   on "$host" "$(
     prelude
@@ -618,8 +621,7 @@ apply_on() {
     done
 
     echo 'MODE=dispatch'
-    echo containers
-    echo orphans
+    echo bootstrap
   )"
 }
 
@@ -662,12 +664,17 @@ status() {
   fi
 }
 
+probe() {
+  run_on "$1" probe || warn "$1: unreachable, placement unknown"
+}
+
 where() {
-  table=$(
-    for node in $(nodes); do
-      run_on "$node" probe || warn "$node: unreachable, placement unknown"
-    done
-  )
+  for node in $(nodes); do
+    memo probe "$node" < /dev/null > "$TMP/$node.probe" &
+  done
+
+  wait # blocks until all background jobs are finished
+  table=$(cat "$TMP"/*.probe)
 
   if [ $# -gt 0 ]; then
     echo "$table" | awk -v n="$1" '$1 == n { print $2 }' | sort -u | xargs
@@ -679,44 +686,6 @@ where() {
   done
 
   { echo "NAME NODE"; echo "$table" | sort -u; } | column -t
-}
-
-dispatch() {
-  each "$(nodes | xargs)" run_on dispatch
-}
-
-provision() {
-  [ $# -gt 0 ] || err "missing container name"
-
-  targets=''
-
-  for arg in "$@"; do
-    name="${arg%@*}"
-    selected="${arg#"$name"}"
-    selected="${selected#@}"
-
-    if [ -n "$selected" ] && ! is_node "$selected"; then
-      err "$selected: no such node"
-    fi
-
-    found=$(where "$name")
-
-    if [ -z "$found" ]; then
-      err "$name: not declared on any reachable node"
-    fi
-
-    if [ -n "$selected" ]; then
-      if [[ " $found " != *" $selected "* ]]; then
-        err "$name: not declared on $selected"
-      fi
-
-      found="$selected"
-    fi
-
-    targets="$targets $found"
-  done
-
-  each "$(printf '%s\n' $targets | sort -u | xargs)" run_on provision "$@"
 }
 
 deploy() {
@@ -738,28 +707,20 @@ deploy() {
     err "no Liftfile found"
   fi
 
-  service="${SERVICE%@*}"
-  selected="${SERVICE#"$service"}"
-  selected="${selected#@}"
-
-  if [ -n "$selected" ] && ! is_node "$selected"; then
-    err "$selected: no such node"
-  fi
-
   if [ -f Liftfile ] && has_key Liftfile .services; then
     count=$(yq '.services | length' Liftfile)
     found=0
 
     for ((i=0; i<count; i++)); do
-      if [ -z "$service" ] || [ "$(yq ".services[$i].name" Liftfile)" = "$service" ]; then
-        do_deploy ".services[$i]." "$selected"
+      if [ -z "$SERVICE" ] || [ "$(yq ".services[$i].name" Liftfile)" = "$SERVICE" ]; then
+        do_deploy ".services[$i]."
         found=1
       fi
     done
 
-    [ -z "$service" ] || [ $found -eq 1 ] || err "$service: no such service"
+    [ -z "$SERVICE" ] || [ $found -eq 1 ] || err "$SERVICE: no such service"
   else
-    do_deploy "." "$selected"
+    do_deploy "."
   fi
 }
 
@@ -778,13 +739,7 @@ do_deploy() {
   name=$(get name)
   type=$(get_or type container)
 
-  for key in runner push provision restart; do
-    if [ -n "$(get_or "$key" '')" ]; then
-      err "$name: '$key' is no longer supported"
-    fi
-  done
-
-  targets="${2:-$(nodes | xargs)}"
+  targets=$(nodes | xargs)
 
   case $type in
     container)
@@ -808,33 +763,7 @@ do_deploy() {
         err "$name: not declared on any reachable node"
       fi
 
-      if [ -n "$2" ]; then
-        if [[ " $targets " != *" $2 "* ]]; then
-          err "$name: not declared on $2"
-        fi
-
-        targets="$2"
-      fi
-
-      builders=$(cluster_get_or 'builders[]' '')
-
-      if [ -z "$builders" ]; then
-        node=$(default_node)
-        builders=$(at "$node")
-      fi
-
-      builder=''
-
-      for b in $builders; do
-        if is_reachable "$b"; then
-          builder="$b"
-          break
-        fi
-      done
-
-      if [ -z "$builder" ]; then
-        err "no reachable builder"
-      fi
+      builder=$(builder)
 
       if [ ${#registries[@]} -eq 0 ]; then
         for node in $targets; do
@@ -891,7 +820,7 @@ do_deploy() {
       label="$name"
       [ $DRY_RUN -eq 1 ] && label="$name (DRY RUN)"
 
-      flags=(-ciavuP --no-times)
+      flags=(-ciavuP --no-times --no-group --chmod=Dg+ws)
       [ $DRY_RUN -eq 1 ] && flags+=(-n)
 
       excludes=()
@@ -1020,14 +949,26 @@ deploy_on() {
   run_on "$1" provision "$2"
 }
 
+[[ ${LIFT_LOCAL:-} =~ ^(1|true|yes)$ ]] && LIFT_LOCAL=1 || LIFT_LOCAL=0
+
 while [ $# -gt 0 ]; do
   case "$1" in
     -c|--cluster)
       if [ -z "${2:-}" ]; then
-        err "$1: missing cluster name"
+        err "$1: missing cluster"
       fi
 
       LIFT_CLUSTER="$2"
+      LIFT_LOCAL=0
+      shift 2
+      ;;
+    -H|--host)
+      if [ -z "${2:-}" ]; then
+        err "$1: missing host"
+      fi
+
+      LIFT_HOST="$2"
+      LIFT_LOCAL=0
       shift 2
       ;;
     *) break ;;
@@ -1035,89 +976,41 @@ while [ $# -gt 0 ]; do
 done
 
 # Try to resolve aliases first, before starting main execution.
-if [ -n "${1:-}" ] && expansion=$(alias "${1%@*}" 2>/dev/null); then
-  at="${1#"${1%@*}"}"
+if [ -n "${1:-}" ] && expansion=$(alias "$1" 2>/dev/null); then
   eval "set -- $expansion ${@:2}"
-  set -- "$1$at" "${@:2}"
 fi
+
+TMP=$(mkpriv lift)
+trap 'rm -rf -- "$TMP"' EXIT
+
+MEMO=$TMP/memo
+CLUSTERFILE=$TMP/cluster.yml
 
 case ${1:-} in
   ""|-h|--help) usage ;;
-  setup) setup "${@:2}"; exit ;;
-  apply) apply "${@:2}"; exit ;;
   launch) err "not yet implemented" ;;
-  status|where|dispatch|provision|deploy|docker|docker@*) ;;
-  *) err "unknown subcommand '$1'" ;;
-esac
-
-# TODO: clean up this mess
-
-CLUSTERFILE=$(mktemp)
-trap 'rm -f -- "$CLUSTERFILE"' EXIT
-
-DEFAULT_NODE=''
-
-if [ -z "${LIFT_CLUSTER:-}" ] && [[ ${LIFT_LOCAL:-} =~ ^(1|true|yes)$ ]]; then
-  [ -f /etc/lift/cluster.env ] || err "LIFT_LOCAL: not part of a cluster, run 'lift setup'"
-
-  self=$(. /etc/lift/cluster.env && echo "$NODE")
-  export self
-
-  yq '.runners = ((.runners // .nodes) | with_entries(select(.key == strenv(self))))
-    | del(.nodes)
-    | .runners[strenv(self)].host = "local"
-    | .builders = ["local"]' /etc/lift/cluster.yml > "$CLUSTERFILE"
-else
-  name=$(cluster)
-
-  if [[ $name == *@* ]]; then
-    DEFAULT_NODE="${name%@*}"
-    name="${name#*@}"
-  fi
-
-  export name
-
-  tag='!!null'
-
-  if [ -f "$CONFIG_HOME/lift.yml" ]; then
-    tag=$(yq '.clusters[strenv(name)] | tag' "$CONFIG_HOME/lift.yml")
-  fi
-
-  case $tag in
-    '!!seq') hosts=$(yq '.clusters[strenv(name)][]' "$CONFIG_HOME/lift.yml") ;;
-    '!!null') hosts=$(srv "$name"); hosts="${hosts:-$name}" ;;
-    *) hosts=$(srv "$(yq '.clusters[strenv(name)]' "$CONFIG_HOME/lift.yml")") ;;
-  esac
-
-  bare=''
-
-  for host in $hosts; do
-    if on "$host" 'cat /etc/lift/cluster.yml 2>/dev/null || true' > "$CLUSTERFILE"; then
-      [ -s "$CLUSTERFILE" ] && break
-      bare="$host"
-    fi
-  done
-
-  if [ ! -s "$CLUSTERFILE" ]; then
-    [ -z "$bare" ] || err "$bare: not set up, run 'lift setup $bare'"
-    err "$name: no reachable entry point"
-  fi
-fi
-
-case $1 in
-  status) status ;;
-  where) where "${@:2}" ;;
-  dispatch) dispatch ;;
-  provision) provision "${@:2}" ;;
-  deploy) deploy "${@:2}" ;;
+  setup) setup "${@:2}" ;;
+  provision)
+    [ $# -gt 1 ] || err "missing container name"
+    host=$(runner)
+    on "$host" "$(payload provision "${@:2}")"
+    ;;
+  dispatch)
+    host=$(runner)
+    on "$host" "$(payload dispatch)"
+    ;;
   docker)
-    node=$(default_node)
-    host=$(at "$node")
+    host=$(runner)
     with "$host" docker "${@:2}"
     ;;
-  docker@*)
-    is_node "${1#docker@}" || err "${1#docker@}: no such node"
-    host=$(at "${1#docker@}")
-    with "$host" docker "${@:2}"
+  apply)
+    [ -z "${LIFT_HOST:-}" ] || err "-H only works with node commands"
+    apply "${@:2}"
     ;;
+  status|where|deploy)
+    [ -z "${LIFT_HOST:-}" ] || err "-H only works with node commands"
+    discover > "$CLUSTERFILE"
+    "$1" "${@:2}"
+    ;;
+  *) err "unknown subcommand '$1'" ;;
 esac

@@ -1,4 +1,7 @@
-default: nov@dupunk.to
+defaults:
+  dupunk.to:
+    runner: nov.dupunk.to
+    builder: oct.dupunk.to
 
 aliases:
   reload: docker exec router caddy reload -c /etc/caddy/Caddyfile
