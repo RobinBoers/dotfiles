@@ -23,8 +23,7 @@ usage() {
   echo "Usage: $(basename "$0") [opts] <subcommand> [args]"
   echo
   echo "CLUSTER COMMANDS"
-  echo "  setup          Sets up docker permissions and networking for remote builds,"
-  echo "                 and installs single-node cluster unless already part of one."
+  echo "  setup          Manually setup docker permissions and networking."
   echo "  apply          Applies the given cluster configuration to every node."
   echo "  status         Shows applied cluster revision per node."
   echo "  where          Lookup containers on every node."
@@ -33,10 +32,8 @@ usage() {
   echo "  provision      Recreates the given containers."
   echo "  dispatch       Ensures all containers are up."
   echo "  docker         Executes docker commands."
-
   echo
   echo "PROJECT COMMANDS"
-  echo "  launch         Interactively creates Liftfile."
   echo "  deploy         Builds and provisions containers or syncs static files."
   echo
   echo "GENERAL OPTIONS"
@@ -204,6 +201,19 @@ srv() {
   fi | sort -k1,1n -k2,2nr | awk '$1 ~ /^[0-9]+$/ { sub(/\.$/, "", $4); print $4 }' || true
 }
 
+# Cluster helpers
+
+nodes() {
+  try_key "$CLUSTERFILE" '.runners[] | key' && return
+  try_key "$CLUSTERFILE" '.nodes[] | key' && return
+
+  err "no nodes in Clusterfile"
+}
+
+is_node() {
+  grep -qxF "$1" <<< "$(nodes)"
+}
+
 runner() {
   if [ -n "${LIFT_HOST:-}" ]; then
     echo "$LIFT_HOST"
@@ -230,25 +240,12 @@ builder() {
     if is_reachable "$node"; then
       echo "$node"
       return
+    else
+      warn "builder $node is unreachable"
     fi
-
-    warn "builder $node is unreachable"
   done
 
   err "no reachable builder"
-}
-
-# Cluster helpers
-
-nodes() {
-  try_key "$CLUSTERFILE" '.runners[] | key' && return
-  try_key "$CLUSTERFILE" '.nodes[] | key' && return
-
-  err "Clusterfile: no nodes"
-}
-
-is_node() {
-  grep -qxF "$1" <<< "$(nodes)"
 }
 
 # Shell helpers
@@ -291,6 +288,7 @@ is_reachable() {
   is_local "$1" || quiet ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" true
 }
 
+# TODO(robin): consider inlining this
 at() {
   node_get "$1" host
 }
@@ -448,6 +446,7 @@ payload() {
   printf 'bootstrap\n'
 }
 
+# TODO(robin): consider inlining this
 run_on() {
   on "$(at "$1")" "$(payload "${@:2}")"
 }
@@ -527,11 +526,11 @@ apply() {
   CLUSTERFILE=Clusterfile
 
   if [ -z "$(nodes)" ]; then
-    err "Clusterfile: no nodes"
+    err "no nodes in Clusterfile"
   fi
 
   if is_node common; then
-    err "Clusterfile: a node cannot be named common"
+    err "a node cannot be named common"
   fi
 
   for node in $(nodes); do
@@ -562,7 +561,7 @@ apply() {
   if [ -f Liftfile ]; then
     if [ $yes -eq 1 ]; then
       deploy -y
-    elif prompt -y "Deploy Liftfile too?"; then
+    elif prompt -y "Deploy too?"; then
       deploy
     fi
   fi
@@ -575,9 +574,6 @@ apply_on() {
   net=$(cluster_get_or net "$NET")
 
   env=$(printf 'NODE=%q\nNODES=%q\nNET=%q\n' "$1" "$(nodes | xargs)" "$net")
-
-  # These are separate connections on purpose, so the second command
-  # has fresh docker group membership.
 
   on "$host" "$(
     prelude
@@ -682,7 +678,7 @@ where() {
   fi
 
   echo "$table" | sort | uniq -d | while read -r name node; do
-    warn "$name is declared more than once on $node, the last declaration wins"
+    warn "$name is declared more than once on $node"
   done
 
   { echo "NAME NODE"; echo "$table" | sort -u; } | column -t
@@ -991,7 +987,7 @@ case ${1:-} in
   launch) err "not yet implemented" ;;
   setup) setup "${@:2}" ;;
   provision)
-    [ $# -gt 1 ] || err "missing container name"
+    [ $# -gt 1 ] || err "missing container(s)"
     host=$(runner)
     on "$host" "$(payload provision "${@:2}")"
     ;;
