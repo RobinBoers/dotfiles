@@ -3,6 +3,8 @@
 
 set -euo pipefail
 
+source memo
+
 required gpg
 required git
 
@@ -12,35 +14,55 @@ shopt -s inherit_errexit
 
 umask "${SEC_UMASK:-077}"
 
+: "${SEC_STORE:=personal}"
+
 # Store helpers
 
 list-stores() {
-  for dir in "$SEC_DATA_HOME"/*/ ${SEC_STORE:+"$SEC_STORE"}; do
-    [ "$dir" != "$SEC_DATA_HOME/*/" ] || continue
-    (use-store "$dir" && printf '%s\n' "$SEC_STORE") || continue
+  for path in "$SEC_DATA_HOME"/*/ "$SEC_STORE"; do
+    if path=$(resolve-store "$path"); then
+      printf '%s\n' "$path"
+    fi
   done | sort -u
 }
 
+resolve-store() {
+  path=$1
+
+  if [[ $path != */* ]]; then
+    path=$SEC_DATA_HOME/$path
+  fi
+
+  if [ -d "$path" ]; then
+    (cd "$path" && pwd)
+  else
+    return 1
+  fi
+}
+
 use-store() {
-  dir=${1:-${SEC_STORE:-personal}}
+  name=${1:-$SEC_STORE}
 
-  case $dir in
-    */*) ;;
-    *) dir=$SEC_DATA_HOME/$dir ;;
-  esac
-
-  if [ "${2:-}" == 'create' ]; then
-    mkdir -p "$dir"
+  if ! SEC_STORE=$(resolve-store "$name"); then
+    err "no such store: $name" || return
   fi
-
-  if [ ! -d "$dir" ]; then
-    err "no such store: $dir" || return
-  fi
-
-  SEC_STORE=$(cd "$dir" && pwd)
 
   # Prevent git from falling through to other repositories.
   export GIT_CEILING_DIRECTORIES=${SEC_STORE%/*}
+
+  check-store
+}
+
+check-store() {
+  if [ ! -d "$SEC_STORE/.git" ]; then
+    err "$SEC_STORE is not a git repository" || return
+  fi
+
+  status=$(memo git -C "$SEC_STORE" status --porcelain) || return
+
+  if [ -n "$status" ]; then
+    err "$SEC_STORE has uncommitted changes" || return
+  fi
 }
 
 sandbox() {
@@ -68,8 +90,6 @@ decrypt() {
 # Git helpers
 
 commit() {
-  [ -d "$SEC_STORE/.git" ] || return 0
-
   git -C "$SEC_STORE" add -A -- "${@:2}"
 
   if ! git -C "$SEC_STORE" diff --cached --quiet -- "${@:2}"; then
@@ -377,15 +397,7 @@ index-update() {
   # Incrementally rebuilds the index based on git.
 
   declare -gA __sec__index=()
-  declare -gA __sec__dirty=()
-
-  [ -d "$SEC_STORE/.git" ] || return 0
   head=$(git -C "$SEC_STORE" rev-parse -q --verify HEAD) || return 0
-
-  while IFS= read -rd '' path; do
-    path=${path:3}
-    [[ $path != *.gpg ]] || __sec__dirty[${path%.gpg}]=1
-  done < <(git -C "$SEC_STORE" status --porcelain -z -uall --no-renames)
 
   if [ "${1:-}" = 'full' ]; then
     __sec__indexed=
@@ -410,7 +422,7 @@ index-update() {
   [ "${#changed[@]}" -lt 10 ] || echo "${0##*/}: indexing ${#changed[@]} entries" >&2
 
   for entry in "${!changed[@]}"; do
-    if [ -n "${__sec__dirty[$entry]:-}" ] || ! exists "$entry"; then
+    if ! exists "$entry"; then
       unset '__sec__index[$entry]'
     else
       record=$(index-record "$entry")
@@ -424,7 +436,7 @@ index-update() {
 }
 
 peek() {
-  [ -n "${__sec__index[$1]+set}" ] && [ -z "${__sec__dirty[$1]:-}" ] || return 1
+  [ -n "${__sec__index[$1]+set}" ] || return 1
   parse "$1" <<< "${__sec__index[$1]}"
 }
 
@@ -526,23 +538,20 @@ emit() {
 edit() {
   sandbox "$1"
 
-  tmp=$(mkpriv sec)
-  trap 'rm -rf "$tmp"' EXIT
-
-  printf '%s\n' "$2" > "$tmp/entry"
+  printf '%s\n' "$2" > "$TMP/entry"
 
   while :; do
-    $EDITOR "$tmp/entry"
-    parse "$1" < "$tmp/entry" && break
+    $EDITOR "$TMP/entry"
+    parse "$1" < "$TMP/entry" && break
     prompt -y "Edit again?" || exit 1
   done
 
-  if [ "$(< "$tmp/entry")" = "$2" ] && [ -z "${4:-}" ]; then
+  if [ "$(< "$TMP/entry")" = "$2" ] && [ -z "${4:-}" ]; then
     err 'nothing changed, aborting'
   fi
 
   # Drops header fields left empty.
-  awk '!body && /^[A-Za-z0-9_.-]+!?: ?$/ { next } /^$/ { body = 1 } 1' "$tmp/entry" |
+  awk '!body && /^[A-Za-z0-9_.-]+!?: ?$/ { next } /^$/ { body = 1 } 1' "$TMP/entry" |
     encrypt "$SEC_STORE/$1.gpg"
 
   commit "$3" "$1.gpg"
@@ -550,6 +559,11 @@ edit() {
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   source arg
+
+  TMP=$(mkpriv sec)
+  trap 'rm -rf "$TMP"' EXIT
+
+  MEMO=$TMP/memo
 
   usage() {
     echo "Usage: $(basename "$0") [opts] <path>"
@@ -706,7 +720,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     fi
 
     for dir in "${dirs[@]}"; do
-      [ -d "$dir/.git" ] && [ -n "$(git -C "$dir" remote)" ] || continue
+      use-store "$dir"
+
+      [ -n "$(git -C "$dir" remote)" ] || continue
 
       if ! { git -C "$dir" pull -q --rebase && git -C "$dir" push -q; }; then
         warn "${dir##*/}: sync failed"
@@ -714,7 +730,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         continue
       fi
 
-      use-store "$dir"
       index-update
     done
 
@@ -763,10 +778,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
   cmd-index() {
     use-store "$store"
-
-    if [ ! -d "$SEC_STORE/.git" ]; then
-      err "index: $SEC_STORE is not a git repository"
-    fi
 
     index-update full
   }
@@ -841,18 +852,27 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   }
 
   cmd-init() {
-    use-store "$store" create
+    path=${store:-$SEC_STORE}
+
+    if [[ $path != */* ]]; then
+      path=$SEC_DATA_HOME/$path
+    fi
+
+    if [ ! -d "$path/.git" ]; then
+      mkdir -p "$path"
+      git -C "$path" init -q
+      git -C "$path" config diff.gpg.binary true
+      git -C "$path" config diff.gpg.textconv 'gpg -dq'
+      echo '*.gpg diff=gpg' > "$path/.gitattributes"
+      git -C "$path" add .gitattributes
+      git -C "$path" commit -qm 'Initialize repository.'
+    fi
+
+    use-store "$path"
 
     old=
     [ ! -f "$SEC_STORE/.gpg-id" ] || old=$(< "$SEC_STORE/.gpg-id")
     printf '%s\n' "$@" > "$SEC_STORE/.gpg-id"
-
-    if [ ! -d "$SEC_STORE/.git" ]; then
-      git -C "$SEC_STORE" init -q
-      git -C "$SEC_STORE" config diff.gpg.binary true
-      git -C "$SEC_STORE" config diff.gpg.textconv 'gpg -dq'
-      echo '*.gpg diff=gpg' > "$SEC_STORE/.gitattributes"
-    fi
 
     if [ -z "$old" ]; then
       commit "Initialize store for $*." .
@@ -870,8 +890,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   # Completion
 
   complete-stores() {
-    list-stores | while IFS= read -r dir; do
-      printf '%s\n' "${dir#"$SEC_DATA_HOME/"}"
+    list-stores | while IFS= read -r path; do
+      printf '%s\n' "${path#"$SEC_DATA_HOME/"}"
     done
   }
 

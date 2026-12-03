@@ -26,8 +26,12 @@ usage() {
   exit 0
 }
 
+TMP=$(mkpriv secv)
+
 # Docker rejects the unknown flag, which aborts a 'set -e' payload.
-trap '[ $? -eq 0 ] || echo --imagine-not-supporting-this-flag' EXIT
+trap 'status=$?; rm -rf "$TMP"; [ $status -eq 0 ] || echo --imagine-not-supporting-this-flag' EXIT
+
+MEMO=$TMP/memo
 
 arg --define store --short s --default ''
 arg --define format --short f --default ''

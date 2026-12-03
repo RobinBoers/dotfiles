@@ -26,6 +26,11 @@ usage() {
   exit 0
 }
 
+TMP=$(mkpriv secq)
+trap 'rm -rf "$TMP"' EXIT
+
+MEMO=$TMP/memo
+
 arg --define store --short s --default ''
 arg --define raw --short r --flag
 arg --define single --short 1 --flag
