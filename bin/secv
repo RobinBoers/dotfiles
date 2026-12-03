@@ -120,6 +120,7 @@ expand() {
 }
 
 unsafe='[[:space:]*?[]'
+shell=$'[[:space:]$`\\\\\'"&;|<>()~]'
 out=
 
 validate() {
@@ -135,6 +136,10 @@ emit() {
 
   if [ "$format" = 'args' ] && [[ $2 =~ $unsafe ]]; then
     err "$1: whitespace and glob characters only work with --format env or export"
+  fi
+
+  if [ "$format" = 'env' ] && [[ $2 =~ $shell ]]; then
+    err "$1: whitespace and shell characters only work with --format export"
   fi
 
   case $format in
