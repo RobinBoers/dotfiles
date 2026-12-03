@@ -76,13 +76,15 @@ if has mise; then
   export PATH="$XDG_DATA_HOME/mise/shims:$PATH"
 fi
 
-memo direnv hook zsh
-memo ngrok completion
-memo wt source zsh
-memo wt completions zsh
-memo sec completions zsh
-memo passport completions zsh
-memo rc completions zsh
+eval "$(memo direnv hook zsh)"
+eval "$(memo ngrok completion)"
+eval "$(memo wt source zsh)"
+eval "$(memo wt completions zsh)"
+eval "$(memo sec completions zsh)"
+eval "$(memo passport completions zsh)"
+eval "$(memo rc completions zsh)"
+
+unset MEMO
 
 # Completions
 zstyle ':completion:*' menu select

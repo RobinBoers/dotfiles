@@ -55,8 +55,10 @@ fi
 
 [[ $- == *i* ]] || return
 
-memo direnv hook bash
-memo wt source bash
-memo sec completions bash
-memo passport completions bash
-memo rc completions bash
+eval "$(memo direnv hook bash)"
+eval "$(memo wt source bash)"
+eval "$(memo sec completions bash)"
+eval "$(memo passport completions bash)"
+eval "$(memo rc completions bash)"
+
+unset MEMO

@@ -1,34 +1,41 @@
 #!/bin/sh
-# Memoizes a command's output until the underlying binary changes.
+# Memoizes command output.
+# Uses $MEMO as cache directory. A failed command isn't cached, and output is invalidated when a binary changes.
 
 memo() {
-  shell=sh
-
-  [ -z "${BASH_VERSION:-}" ] || shell=bash
-  [ -z "${ZSH_VERSION:-}" ] || shell=zsh
-
-  case $shell in
-    zsh) bin=$(whence -p "$1") ;;
-    bash) bin=$(type -P "$1") ;;
-    *) bin=$(command -v "$1") ;;
-  esac
-
-  [ -n "$bin" ] || return 0
-
-  shift
-
-  ifs=$IFS; IFS=_; cache="${XDG_CACHE_HOME:-$HOME/.cache}/memo/$shell/${bin##*/}${1+_}$*"; IFS=$ifs
-
-  if [ ! -s "$cache" ] || [ "$bin" -nt "$cache" ]; then
-    command mkdir -p "${cache%/*}"
-
-    if ! "$bin" "$@" > "$cache.tmp"; then
-      command rm -f "$cache.tmp"
-      return 1
-    fi
-
-    command mv -f "$cache.tmp" "$cache"
+  if [ -z "${MEMO:-}" ]; then
+    err 'memo: MEMO is not set' || return
   fi
 
-  . "$cache"
+  # Silently skip tools that aren't installed.
+  command -v "$1" > /dev/null || return 127
+
+  # The binary on PATH, also when a function of the same name shadows it.
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    __memo_bin=$(whence -p "$1") || __memo_bin=
+  elif [ -n "${BASH_VERSION:-}" ]; then
+    __memo_bin=$(type -P "$1") || __memo_bin=
+  else
+    __memo_bin=$(command -v "$1") || __memo_bin=
+  fi
+
+  __memo_key=$(printf '%s\n' "$@" | command awk '
+    { gsub(/%/, "%25"); gsub(/\//, "%2F"); gsub(/_/, "%5F"); printf "%s%s", (NR > 1 ? "_" : ""), $0 }')
+
+  __memo_cache=$MEMO/$__memo_key
+
+  if [ ! -e "$__memo_cache" ] || { [ -f "$__memo_bin" ] && [ "$__memo_bin" -nt "$__memo_cache" ]; }; then
+    command mkdir -p "$MEMO"
+    __memo_tmp=$(command mktemp "$__memo_cache.XXXXXX")
+
+    "$@" > "$__memo_tmp" || {
+      __memo_status=$?
+      command rm -f "$__memo_tmp"
+      return "$__memo_status"
+    }
+
+    command mv -f "$__memo_tmp" "$__memo_cache"
+  fi
+
+  command cat "$__memo_cache"
 }
