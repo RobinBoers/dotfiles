@@ -462,7 +462,7 @@ if ! has pbcopy; then
     if [ -n "${WAYLAND_DISPLAY:-}" ] && has wl-copy; then
       wl-copy
     elif has xclip; then
-      # xclip stays alive to serve the selection; holding on to stdout would hang $(...).
+      # xclip stays alive, keeping stdout hangs the subshell $(...).
       xclip -selection clipboard >/dev/null
     else
       err 'no clipboard available, install wl-clipboard or xclip'
@@ -473,8 +473,7 @@ fi
 if ! has pbpaste; then
   pbpaste() {
     if [ -n "${WAYLAND_DISPLAY:-}" ] && has wl-paste; then
-      # wl-paste fails on an empty clipboard, pbpaste prints nothing.
-      swallow wl-paste -n || true
+      swallow wl-paste -n || true # dont fail on an empty clipboard
     elif has xclip; then
       xclip -o -selection clipboard
     fi
@@ -550,9 +549,8 @@ edit() {
     err 'nothing changed, aborting'
   fi
 
-  # Drops header fields left empty.
   awk '!body && /^[A-Za-z0-9_.-]+!?: ?$/ { next } /^$/ { body = 1 } 1' "$TMP/entry" |
-    encrypt "$SEC_STORE/$1.gpg"
+    encrypt "$SEC_STORE/$1.gpg" # Drops empty header fields
 
   commit "$3" "$1.gpg"
 }
