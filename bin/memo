@@ -19,14 +19,33 @@ memo() {
     __memo_bin=$(command -v "$1") || __memo_bin=
   fi
 
-  __memo_key=$(printf '%s\n' "$@" | command awk '
-    { gsub(/%/, "%25"); gsub(/\//, "%2F"); gsub(/_/, "%5F"); printf "%s%s", (NR > 1 ? "_" : ""), $0 }')
+  # small performance optimization for bash and zsh, does one less fork
+  if [ -n "${BASH_VERSION:-}${ZSH_VERSION:-}" ]; then
+    __memo_key=
+
+    for __memo_arg; do
+      __memo_arg=${__memo_arg//\%/%25}
+      __memo_arg=${__memo_arg//\//%2F}
+      __memo_arg=${__memo_arg//_/%5F}
+      __memo_key=${__memo_key}_$__memo_arg
+    done
+
+    __memo_key=${__memo_key#_}
+  else
+    __memo_key=$(printf '%s\n' "$@" | command awk '
+      { gsub(/%/, "%25"); gsub(/\//, "%2F"); gsub(/_/, "%5F"); printf "%s%s", (NR > 1 ? "_" : ""), $0 }')
+  fi
 
   __memo_cache=$MEMO/$__memo_key
 
   if [ ! -e "$__memo_cache" ] || { [ -f "$__memo_bin" ] && [ "$__memo_bin" -nt "$__memo_cache" ]; }; then
     command mkdir -p "$MEMO"
-    __memo_tmp=$(command mktemp "$__memo_cache.XXXXXX")
+
+    if [ -n "${BASH_VERSION:-}" ]; then
+      __memo_tmp=$__memo_cache.$BASHPID
+    else
+      __memo_tmp=$(command mktemp "$__memo_cache.XXXXXX")
+    fi
 
     "$@" > "$__memo_tmp" || {
       __memo_status=$?
@@ -37,5 +56,10 @@ memo() {
     command mv -f "$__memo_tmp" "$__memo_cache"
   fi
 
-  command cat "$__memo_cache"
+  if [ -n "${BASH_VERSION:-}${ZSH_VERSION:-}" ]; then
+    IFS= read -r -d '' __memo_out < "$__memo_cache" || true
+    printf '%s' "$__memo_out"
+  else
+    command cat "$__memo_cache"
+  fi
 }
