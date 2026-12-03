@@ -7,7 +7,7 @@ source arg
 source sec
 
 usage() {
-  echo "Usage: $(basename "$0") [opts] [path] VAR[=[path][:field]]... | @path"
+  echo "Usage: $(basename "$0") [opts] [[path] VAR[=[path][:field]]... | @path]"
   echo
   echo "OPTIONS"
   echo "  -s, --store <name|path>   Select store (default: \$SEC_STORE or personal)."
@@ -22,6 +22,8 @@ usage() {
   echo "  VAR=path:field            Field of path."
   echo "  VAR=a{ref}b               Template interpolating path, path:field or :field."
   echo "  @path                     Read template lines from disk."
+  echo
+  echo "Without variables, template lines are read from stdin."
   echo
   exit 0
 }
@@ -47,6 +49,8 @@ default=
 if [ -z "$format" ]; then
   format=args
 
+  [ "$#" -gt 0 ] || format=export
+
   for spec; do
     if [[ $spec == @* ]]; then
       format=export
@@ -64,7 +68,7 @@ if [ "$#" -gt 0 ] && [[ $1 == */* && $1 != *=* && $1 != @* ]]; then
   shift
 fi
 
-if [ "$#" -eq 0 ]; then
+if [ "$#" -eq 0 ] && [ -t 0 ]; then
   err 'missing variables'
 fi
 
@@ -149,32 +153,37 @@ emit() {
   esac
 }
 
+template() {
+  n=0
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+
+    if [[ $line =~ ^[[:space:]]*(#|$) ]]; then
+      continue
+    fi
+
+    if [[ $line != *=* ]]; then
+      err "$1: line $n: expected VAR=template"
+    fi
+
+    name=${line%%=*}
+    validate "$name"
+    value=$(expand "$name" "${line#*=}" '')
+    emit "$name" "$value"
+  done
+}
+
+[ "$#" -gt 0 ] || template stdin
+
 for spec; do
   if [[ $spec == @* ]]; then
     # The shell can't glob a word starting with @, so expand it here.
     IFS= files=(${spec#@})
 
     for file in "${files[@]}"; do
-      n=0
-
       [ -f "$file" ] || err "no such file: $file"
-
-      while IFS= read -r line || [ -n "$line" ]; do
-        n=$((n + 1))
-
-        if [[ $line =~ ^[[:space:]]*(#|$) ]]; then
-          continue
-        fi
-
-        if [[ $line != *=* ]]; then
-          err "$file: line $n: expected VAR=template"
-        fi
-
-        name=${line%%=*}
-        validate "$name"
-        value=$(expand "$name" "${line#*=}" '')
-        emit "$name" "$value"
-      done < "$file"
+      template "$file" < "$file"
     done
 
     continue
