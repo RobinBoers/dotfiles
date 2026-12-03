@@ -335,14 +335,14 @@ target() {
       ;;
 
     dispatch)
-      echo "==> Starting $1"
+      echo "==> Starting $1 on $HOST"
       docker start "$1" >/dev/null
       ;;
 
     provision)
       if [[ ${wanted[$1]+_} ]]; then
         seen[$1]=1
-        echo "==> Recreating $1 on $NODE"
+        echo "==> Recreating $1 on $HOST"
         quiet docker stop "$1" || true
         quiet docker rm -f "$1" || true
         return 0
@@ -480,12 +480,13 @@ setup() {
 
   env=$(cat <<-EOF
 	NODE=$node
+	HOST=$host
 	NODES=$node
 	NET=$NET
 	EOF
   )
 
-  echo "==> Setting up $node"
+  echo "==> Setting up $host"
 
   on "$host" "$(
     prelude
@@ -568,12 +569,12 @@ apply() {
 }
 
 apply_on() {
-  echo "==> Applying ${2:0:12} to $1"
-
   host=$(at "$1")
+
+  echo "==> Applying ${2:0:12} to $host"
   net=$(cluster_get_or net "$NET")
 
-  env=$(printf 'NODE=%q\nNODES=%q\nNET=%q\n' "$1" "$(nodes | xargs)" "$net")
+  env=$(printf 'NODE=%q\nHOST=%q\nNODES=%q\nNET=%q\n' "$1" "$host" "$(nodes | xargs)" "$net")
 
   on "$host" "$(
     prelude
@@ -855,7 +856,9 @@ do_deploy() {
       approved=()
 
       for node in $targets; do
-        echo "==> Copying $label to $node"
+        host=$(at "$node")
+
+        echo "==> Copying $label to $host"
 
         path="$dest"
 
@@ -870,8 +873,6 @@ do_deploy() {
 
           path=$(path_join "$base" "$path")
         fi
-
-        host=$(at "$node")
 
         if ! is_local "$host"; then
           path="$host:$path"
@@ -938,7 +939,7 @@ deploy_on() {
   host=$(at "$1")
 
   if ! is_same "$host" "$4"; then
-    echo "==> Pulling $2 on $1"
+    echo "==> Pulling $2 on $host"
     with "$host" docker pull "$3"
   fi
 
