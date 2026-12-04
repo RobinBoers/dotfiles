@@ -67,7 +67,7 @@ check-store() {
 }
 
 sandbox() {
-  [[ /$1/ != */../* ]] || err "$1 is outside the store"
+  [[ $1 != /* && /$1/ != */../* ]] || err "$1 is outside the store"
 }
 
 # GPG helpers
