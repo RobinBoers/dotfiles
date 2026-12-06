@@ -335,8 +335,12 @@ target() {
       ;;
 
     dispatch)
-      echo "==> Starting $1 on $HOST"
-      docker start "$1" >/dev/null
+      if ! state=$(docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null); then
+        warn "$1: no such container on $NODE"
+      elif [ "$state" != running ]; then
+        echo "==> Starting $1 on $HOST"
+        docker start "$1" >/dev/null
+      fi
       ;;
 
     provision)
@@ -351,6 +355,10 @@ target() {
   esac
 
   return 1
+}
+
+changed() {
+  [[ ${changes[$1]+_} ]]
 }
 
 bootstrap() {
@@ -432,7 +440,7 @@ prelude() {
 		warn() { echo >&2 "lift: warning: $1"; }
 	EOF
 
-  declare -f target bootstrap initialize_system initialize_network
+  declare -f target changed bootstrap initialize_system initialize_network
 }
 
 payload() {
@@ -583,6 +591,9 @@ apply_on() {
 
   env=$(printf 'NODE=%q\nHOST=%q\nNODES=%q\nNET=%q\n' "$1" "$host" "$(nodes | xargs)" "$net")
 
+  old=$(on "$host" 'cat /etc/lift/cluster.rev 2>/dev/null' || true)
+  changes=($(git diff --name-only "$old" "$2" -- '*.d/common' "*.d/$1" 2>/dev/null | cut -d/ -f1 | sort -u)) || changes=(*.d)
+
   on "$host" "$(
     prelude
     echo initialize_system
@@ -621,6 +632,10 @@ apply_on() {
         printf 'rm -f %q\n' "/etc/lift/$dir/10-$1"
       fi
     done
+
+    printf 'declare -A changes=('
+    [ ${#changes[@]} -eq 0 ] || printf '[%q]=1 ' "${changes[@]}"
+    printf ')\n'
 
     echo 'MODE=dispatch'
     echo bootstrap
