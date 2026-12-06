@@ -82,6 +82,8 @@ if [ "$offline" = 0 ] && [ -z "$recent" ] && [ -n "$(swallow git -C "$SEC_STORE"
   fi
 fi
 
+declare -A plain=() # In-memory cache so we decrypt only once.
+
 resolve() {
   path=${2%%:*}
   field=
@@ -97,16 +99,20 @@ resolve() {
     err "$1: no path given and no default path"
   fi
 
-  if ! exists "$path"; then
-    err "$path is not in the store"
+  if [ -z "${plain[$path]+set}" ]; then
+    if ! exists "$path"; then
+      err "$path is not in the store"
+    fi
+
+    plain[$path]=$(decrypt "$SEC_STORE/$path.gpg") || exit 1
   fi
 
-  load "$path"
+  parse "$path" <<< "${plain[$path]}"
 
   if [ -n "$field" ]; then
-    get "$field" || err "$path: missing field '$field'"
+    REPLY=$(get "$field") || err "$path: missing field '$field'"
   else
-    get-primary || err "$path has no primary secret"
+    REPLY=$(get-primary) || err "$path has no primary secret"
   fi
 }
 
@@ -116,11 +122,12 @@ expand() {
 
   while [[ $rest =~ \{([^{}]*)\} ]]; do
     result+=${rest%%"${BASH_REMATCH[0]}"*}
-    result+=$(resolve "$1" "${BASH_REMATCH[1]}" "$3")
+    resolve "$1" "${BASH_REMATCH[1]}" "$3"
+    result+=$REPLY
     rest=${rest#*"${BASH_REMATCH[0]}"}
   done
 
-  printf '%s' "$result$rest"
+  REPLY=$result$rest
 }
 
 unsafe='[[:space:]*?[]'
@@ -154,23 +161,24 @@ emit() {
 }
 
 template() {
-  n=0
+  lineno=0
 
-  while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
+  # Not 'line' and 'n', parse clobbers those.
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    lineno=$((lineno + 1))
 
-    if [[ $line =~ ^[[:space:]]*(#|$) ]]; then
+    if [[ $entry =~ ^[[:space:]]*(#|$) ]]; then
       continue
     fi
 
-    if [[ $line != *=* ]]; then
-      err "$1: line $n: expected VAR=template"
+    if [[ $entry != *=* ]]; then
+      err "$1: line $lineno: expected VAR=template"
     fi
 
-    name=${line%%=*}
+    name=${entry%%=*}
     validate "$name"
-    value=$(expand "$name" "${line#*=}" '')
-    emit "$name" "$value"
+    expand "$name" "${entry#*=}" ''
+    emit "$name" "$REPLY"
   done
 }
 
@@ -199,12 +207,12 @@ for spec; do
   fi
 
   if [[ $ref == *{* ]]; then
-    value=$(expand "$name" "$ref" "$default")
+    expand "$name" "$ref" "$default"
   else
-    value=$(resolve "$name" "$ref" "$default")
+    resolve "$name" "$ref" "$default"
   fi
 
-  emit "$name" "$value"
+  emit "$name" "$REPLY"
 done
 
 printf '%s' "$out"
