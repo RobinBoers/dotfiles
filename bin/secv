@@ -121,10 +121,13 @@ expand() {
   result=
 
   while [[ $rest =~ \{([^{}]*)\} ]]; do
-    result+=${rest%%"${BASH_REMATCH[0]}"*}
-    resolve "$1" "${BASH_REMATCH[1]}" "$3"
+    match=${BASH_REMATCH[0]}
+    ref=${BASH_REMATCH[1]}
+
+    result+=${rest%%"$match"*}
+    resolve "$1" "$ref" "$3"
     result+=$REPLY
-    rest=${rest#*"${BASH_REMATCH[0]}"}
+    rest=${rest#*"$match"}
   done
 
   REPLY=$result$rest
