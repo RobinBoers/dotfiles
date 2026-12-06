@@ -451,6 +451,7 @@ payload() {
   [ $# -lt 2 ] || printf '[%q]=1 ' "${@:2}"
   printf ')\n'
   printf 'declare -A seen=()\n'
+  printf 'declare -A changes=()\n'
   printf 'bootstrap\n'
 }
 
