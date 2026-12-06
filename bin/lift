@@ -557,6 +557,13 @@ apply() {
     done
   done
 
+  SECRETS=$(cluster_get_or secrets '')
+
+  if [ -n "$SECRETS" ] && ! has "${SECRETS%% *}"; then
+    warn "${SECRETS%% *} not installed, continuing with stale secrets"
+    SECRETS=
+  fi
+
   each "$(nodes | xargs)" apply_on "$rev"
 
   if [ -f Liftfile ]; then
@@ -581,10 +588,8 @@ apply_on() {
     echo initialize_system
   )"
 
-  command=$(cluster_get_or secrets '')
-
-  if [ -n "$command" ]; then
-    if output=$(for f in secrets.d/common "secrets.d/$1"; do [ ! -f "$f" ] || awk 1 "$f"; done | bash -c "$command"); then
+  if [ -n "$SECRETS" ]; then
+    if output=$(for f in secrets.d/common "secrets.d/$1"; do [ ! -f "$f" ] || awk 1 "$f"; done | bash -c "$SECRETS"); then
       printf '%s\n' "$output" | on "$host" 'umask 007; cat > /etc/lift/secrets.env'
     else
       warn "$1: continuing with stale secrets"
