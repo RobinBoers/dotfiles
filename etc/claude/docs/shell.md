@@ -39,7 +39,7 @@ reinventing the same logic. Most important are:
   Always prefer this over redirecting command output.
   Example: `quiet grep -r foo .`.
 
-- `swallow <command>` runs a command with stdout suppressed.
+- `swallow <command>` runs a command with stderr suppressed.
   This is the same as `quiet -e`. Prefer using this over `quiet`.
   Example: `swallow grep -r foo .`.
 
