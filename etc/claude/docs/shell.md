@@ -6,7 +6,7 @@ machine layout (XDG paths, OS targets) these scripts run on.
 ## Portability
 
 Target POSIX `sh`. The same scripts run on macOS, Debian/Raspbian, and Alpine.
-Avoid GNU-only flags and bashisms unless the script explicitly uses a `bash`.
+Avoid GNU-only flags and bashisms unless the script explicitly uses a `bash`
 shebang. Prefer portable constructs over GNU coreutils extensions. Also keep
 in mind that Alpine uses musl instead of glibc.
 
@@ -19,12 +19,16 @@ reinventing the same logic. Most important are:
   In `-e` mode this aborts the script.
   Example: `err "unsupported option"`.
 
+- `warn <message>` prints `<script>: message` to stderr and exit 0.
+  In `-e` mode this does not abort the script.
+  Example: `warn "failed to resolve, skipping"`.
+
 - `has <command>` returns 0 if `<command>` is in PATH.
   Use instead of the clunky `command -v <command> >/dev/null`.
   Example: `if has pandoc; then ...; fi`.
 
 - `required <command>` declares a dependency at the top of a script.
-  Aborts via `err` if missing.
+  In `-e` mode this aborts the script via `err`.
   Example: `required pandoc`.
 
 - `prompt` for y/n confirmation, exit status reflects the answer.
@@ -32,11 +36,23 @@ reinventing the same logic. Most important are:
   Example: `if prompt -y "Are you sure?"; then`
 
 - `quiet <command>` runs a command with all output suppressed (both stdout and stderr).
+  Always prefer this over redirecting command output.
   Example: `quiet grep -r foo .`.
+
+- `swallow <command>` runs a command with stdout suppressed.
+  This is the same as `quiet -e`. Prefer using this over `quiet`.
+  Example: `swallow grep -r foo .`.
 
 - `try <command>` runs a command, suppresses all output, and always exits 0.
   Useful when you want to attempt something and don't care if it fails.
   Example: `try rm /tmp/lockfile`.
+
+- `mkpriv [prefix]` creates a private temporary directory, preferably in memory.
+  Use this instead of `mktemp` when working with sensitive data.
+  Example `mkpriv smth`.
+
+Other noteworthy scripts are `lower`, `upper`, `trim`, `sluggify`, `uri`, `digest`,
+for basic text transformation. All take input from $1 and fall back to stdin.
 
 ## Style
 
