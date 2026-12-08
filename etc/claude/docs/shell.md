@@ -72,6 +72,23 @@ The following programs are made available from `~/bin`:
 
 These are mainly meant for dev workflows, not for scripting.
 
+## Completions
+
+Programs in `~/bin` provide completions with two subcommands:
+
+- `<prog> complete <prog> [words...] <current>` receives the command line up
+  to the cursor, parses it, and prints candidates one per line, filtered on the
+  prefix `<current>`. Candidates ending in `/` get no trailing space.
+- `<prog> completions <shell>` prints thin glue (bash, zsh) that only forwards
+  the command line to `complete`. It uses `command <prog>` to bypass shell
+  functions with the same name.
+
+The grammar lives only in `complete`, never put it `completions`.
+
+Shell rc files load completions with `eval "$(memo <prog> completions <shell>)"`.
+
+See `wt`, `rc` (POSIX sh) and `sec`, `passport` (bash) for examples.
+
 ## Style
 
 - POSIX `sh` (`#!/bin/sh`) unless bash features are genuinely needed.
