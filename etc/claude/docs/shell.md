@@ -54,6 +54,24 @@ reinventing the same logic. Most important are:
 Other noteworthy scripts are `lower`, `upper`, `trim`, `sluggify`, `uri`, `digest`,
 for basic text transformation. All take input from $1 and fall back to stdin.
 
+## Shell libraries
+
+The following libraries are made available from `~/bin`:
+
+- `arg`: argument parsing for bash and sh.
+- `memo`: memoization of command output.
+- `dotenv`: working with .env files.
+
+## Process control
+
+The following programs are made available from `~/bin`:
+
+- `spawn`: starts long-running jobs in the background and terminates them correctly.
+- `log`: uses `spawn` for long-running background jobs, and gives them nice logging.
+- `recipe`: Make-style targets that use the file-system to rebuild files.
+
+These are mainly meant for dev workflows, not for scripting.
+
 ## Style
 
 - POSIX `sh` (`#!/bin/sh`) unless bash features are genuinely needed.
