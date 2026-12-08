@@ -48,6 +48,10 @@ it before touching shell config, claude, pi agent, paths, dotfiles, or git in `~
 
 @~/etc/claude/docs/environment.md
 
+### Networking
+
+Read `~/etc/claude/docs/network.md` before touching SSH hosts, tailscale, docker, lift, dnz, DNS, or the delta/october machine.
+
 ### Language-specific guidelines
 
 Read the relevant doc before writing in that language:
