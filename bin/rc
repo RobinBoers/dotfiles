@@ -171,11 +171,29 @@ list_units() {
 }
 
 cmd_complete() {
-	case "${1:-}" in
-		commands) printf '%s\n' add remove rm list ls logs restart run completions ;;
-		repos) echo home; list_repos ;;
-		units) list_units ;;
-	esac
+	[ "$#" -eq 0 ] || shift
+	sub= n=0
+
+	while [ "$#" -gt 1 ]; do
+		case $1 in
+			-*) ;;
+			*) if [ -z "$sub" ]; then sub=$1; else n=$((n + 1)); fi ;;
+		esac
+		shift
+	done
+
+	cur=${1:-}
+
+	{
+		case $sub:$n:$cur in
+			:0:-*) printf '%s\n' -h --help ;;
+			:0:*) printf '%s\n' add remove rm list ls logs restart run completions ;;
+			add:0:*|run:0:*) echo home; list_repos ;;
+			rm:0:*|remove:0:*|logs:0:*) list_units ;;
+			restart:0:*) echo --all; list_units ;;
+			completions:0:*) printf '%s\n' bash zsh ;;
+		esac
+	} | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
 }
 
 cmd_completions() {
@@ -183,16 +201,7 @@ cmd_completions() {
 		zsh)
 			cat <<-'EOF'
 				_rc() {
-					if (( CURRENT == 2 )); then
-						compadd -- ${(f)"$(command rc complete commands)"}
-					elif (( CURRENT == 3 )); then
-						case $words[2] in
-							add|run) compadd -- ${(f)"$(command rc complete repos)"} ;;
-							rm|remove|logs) compadd -- ${(f)"$(command rc complete units)"} ;;
-							restart) compadd -- --all ${(f)"$(command rc complete units)"} ;;
-							completions) compadd -- bash zsh ;;
-						esac
-					fi
+				  compadd -- ${(f)"$(command rc complete "${(@)words[1,CURRENT]}" 2>/dev/null)"}
 				}
 				compdef _rc rc
 			EOF
@@ -201,17 +210,7 @@ cmd_completions() {
 		bash)
 			cat <<-'EOF'
 				_rc() {
-					local cur=${COMP_WORDS[COMP_CWORD]}
-					if [ "$COMP_CWORD" -eq 1 ]; then
-						COMPREPLY=( $(compgen -W "$(command rc complete commands)" -- "$cur") )
-					elif [ "$COMP_CWORD" -eq 2 ]; then
-						case ${COMP_WORDS[1]} in
-							add|run) COMPREPLY=( $(compgen -W "$(command rc complete repos)" -- "$cur") ) ;;
-							rm|remove|logs) COMPREPLY=( $(compgen -W "$(command rc complete units)" -- "$cur") ) ;;
-							restart) COMPREPLY=( $(compgen -W "--all $(command rc complete units)" -- "$cur") ) ;;
-							completions) COMPREPLY=( $(compgen -W "bash zsh" -- "$cur") ) ;;
-						esac
-					fi
+				  mapfile -t COMPREPLY < <(command rc complete "${COMP_WORDS[@]:0:COMP_CWORD+1}" 2>/dev/null)
 				}
 				complete -F _rc rc
 			EOF

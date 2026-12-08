@@ -571,11 +571,33 @@ list_worktrees() {
 }
 
 cmd_complete() {
-	case "${1:-}" in
-		commands) printf '%s\n' list ls checkout co move mv remove rm prune launch setup teardown ;;
-		branches) complete_targets branches "${2:-}" ;;
-		worktrees) complete_targets worktrees "${2:-}" ;;
-	esac
+	[ "$#" -eq 0 ] || shift
+	sub= n=0
+
+	while [ "$#" -gt 1 ]; do
+		case $1 in
+			-*) ;;
+			*) if [ -z "$sub" ]; then sub=$1; else n=$((n + 1)); fi ;;
+		esac
+		shift
+	done
+
+	cur=${1:-}
+
+	{
+		case $sub:$n:$cur in
+			:0:-*) printf '%s\n' -h --help ;;
+			ls:*:-*|list:*:-*) printf '%s\n' -a --all -A --include-empty ;;
+			co:*:-*|checkout:*:-*) printf '%s\n' -b --branch -F --fork ;;
+			rm:*:-*|remove:*:-*) printf '%s\n' -f --force ;;
+			pr:*:-*|prune:*:-*) printf '%s\n' -a --all -A --include-empty -n --dry-run -f --force ;;
+			*:*:-*) ;;
+			:0:*) printf '%s\n' list ls checkout co move mv remove rm prune launch setup teardown ;;
+			co:[01]:*|checkout:[01]:*) complete_targets branches "$cur" ;;
+			mv:0:*|move:0:*|rm:0:*|remove:0:*|launch:0:*) complete_targets worktrees "$cur" ;;
+			source:0:*|completions:0:*) printf '%s\n' bash zsh fish ;;
+		esac
+	} | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
 }
 
 cmd_completions() {
@@ -583,16 +605,10 @@ cmd_completions() {
 		zsh)
 			cat <<-'EOF'
 				_wt() {
-					if (( CURRENT == 2 )); then
-						compadd -- ${(f)"$(command wt complete commands)"}
-					else
-						case $words[2] in
-							co|checkout) compadd -- ${(f)"$(command wt complete branches "$words[CURRENT]")"} ;;
-							mv|move) (( CURRENT == 3 )) && compadd -- ${(f)"$(command wt complete worktrees "$words[CURRENT]")"} ;;
-							rm|remove|launch) compadd -- ${(f)"$(command wt complete worktrees "$words[CURRENT]")"} ;;
-							source|completions) compadd -- bash zsh fish ;;
-						esac
-					fi
+				  local -a c
+				  c=(${(f)"$(command wt complete "${(@)words[1,CURRENT]}" 2>/dev/null)"})
+				  compadd -S '' -- ${(M)c:#*/}
+				  compadd -- ${c:#*/}
 				}
 				compdef _wt wt
 			EOF
@@ -601,17 +617,8 @@ cmd_completions() {
 		bash)
 			cat <<-'EOF'
 				_wt() {
-					local cur=${COMP_WORDS[COMP_CWORD]}
-					if [ "$COMP_CWORD" -eq 1 ]; then
-						COMPREPLY=( $(compgen -W "$(command wt complete commands)" -- "$cur") )
-					else
-						case ${COMP_WORDS[1]} in
-							co|checkout) COMPREPLY=( $(compgen -W "$(command wt complete branches "$cur")" -- "$cur") ) ;;
-							mv|move) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "$(command wt complete worktrees "$cur")" -- "$cur") ) ;;
-							rm|remove|launch) COMPREPLY=( $(compgen -W "$(command wt complete worktrees "$cur")" -- "$cur") ) ;;
-							source|completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
-						esac
-					fi
+				  mapfile -t COMPREPLY < <(command wt complete "${COMP_WORDS[@]:0:COMP_CWORD+1}" 2>/dev/null)
+				  [[ ${#COMPREPLY[@]} -ne 1 || ${COMPREPLY[0]} != */ ]] || compopt -o nospace
 				}
 				complete -F _wt wt
 			EOF
@@ -619,12 +626,7 @@ cmd_completions() {
 
 		fish)
 			cat <<-'EOF'
-				complete -c wt -f
-				complete -c wt -n __fish_use_subcommand -a '(wt complete commands)'
-				complete -c wt -n '__fish_seen_subcommand_from co checkout' -a '(wt complete branches (commandline -ct))'
-				complete -c wt -n '__fish_seen_subcommand_from mv move; and test (count (commandline -opc)) -eq 2' -a '(wt complete worktrees (commandline -ct))'
-				complete -c wt -n '__fish_seen_subcommand_from rm remove launch' -a '(wt complete worktrees (commandline -ct))'
-				complete -c wt -n '__fish_seen_subcommand_from source completions' -a 'bash zsh fish'
+				complete -c wt -f -a '(command wt complete (commandline -opc) (commandline -ct) 2>/dev/null)'
 			EOF
 			;;
 
