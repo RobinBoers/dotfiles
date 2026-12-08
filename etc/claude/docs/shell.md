@@ -67,7 +67,7 @@ The following libraries are made available from `~/bin`:
 The following programs are made available from `~/bin`:
 
 - `spawn`: starts long-running jobs in the background and terminates them correctly.
-- `log`: uses `spawn` for long-running background jobs, and gives them nice logging.
+- `log`: runs a command in the background, prefixing each output line with its name and a timestamp.
 - `recipe`: Make-style targets that use the file-system to rebuild files.
 
 These are mainly meant for dev workflows, not for scripting.
@@ -83,7 +83,7 @@ Programs in `~/bin` provide completions with two subcommands:
   the command line to `complete`. It uses `command <prog>` to bypass shell
   functions with the same name.
 
-The grammar lives only in `complete`, never put it `completions`.
+The grammar lives only in `complete`, never put it in `completions`.
 
 Shell rc files load completions with `eval "$(memo <prog> completions <shell>)"`.
 
