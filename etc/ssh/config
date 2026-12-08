@@ -21,6 +21,11 @@ Host cob
   HostName 94.124.124.41
   IdentityFile ~/.ssh/11networks
 
+Host bed
+  User axcelott
+  HostName 94.124.124.65
+  IdentityFile ~/.ssh/11networks
+
 Host oct oct.dupunk.to
   User axcelott
   HostName oct.dupunk.to
@@ -66,5 +71,5 @@ Host maakotheek.nl
   Port 7158
   IdentityFile ~/.ssh/maakotheek
 
-Host cobblestone.11networks.nl
+Host *.11networks.nl
   IdentityFile ~/.ssh/11networks
