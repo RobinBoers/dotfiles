@@ -432,7 +432,10 @@ initialize_system() {
 
 initialize_network() {
   if ! quiet docker network inspect "$1"; then
-    quiet docker network create -d bridge ${2:+--subnet "$2"} ${3:+--ipv6 --subnet "$3"} "$1"
+    quiet docker network create -d bridge \
+      ${2:+--subnet "$2"} ${3:+--ipv6 --subnet "$3"} \
+      -o com.docker.network.bridge.gateway_mode_ipv4=nat-unprotected \
+      -o com.docker.network.bridge.gateway_mode_ipv6=nat-unprotected "$1"
     echo "Created network $1."
   fi
 
@@ -444,6 +447,12 @@ initialize_network() {
       break
     fi
   done
+
+  mode=$(docker network inspect -f '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' "$1")
+
+  if [ "$mode" != nat-unprotected ]; then
+    warn "network $1 has gateway mode '${mode:-nat}' instead of nat-unprotected, on newer versions of docker cross-node networking will not work"
+  fi
 }
 
 prelude() {
