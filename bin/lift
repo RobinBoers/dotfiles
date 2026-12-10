@@ -25,7 +25,7 @@ usage() {
   echo "CLUSTER COMMANDS"
   echo "  setup          Manually setup docker permissions and networking."
   echo "  apply          Applies the given cluster configuration to every node."
-  echo "  status         Shows applied cluster revision per node."
+  echo "  status         Shows applied cluster revision and reachability per node."
   echo "  where          Lookup containers on every node."
   echo
   echo "NODE COMMANDS"
@@ -682,17 +682,40 @@ status() {
   revs=()
   unreachable=()
 
-  printf '%-16s %s\n' NODE REV
+  printf '%-16s %-14s %s\n' NODE REV ROUTES
 
   for node in $(nodes); do
     host=$(at "$node")
 
-    if rev=$(on "$host" 'cat /etc/lift/cluster.rev 2>/dev/null || echo none' 2>/dev/null); then
+    # This monstrosity just checks if a node accepts routes and
+    # advertises routes. Shown as 'in', 'out', 'in/out', or 'none'.
+    check="cat /etc/lift/cluster.rev 2>/dev/null || echo none
+      source /etc/lift/cluster.env
+      subnet=$(printf %q "$(node_get_or "$node" subnet '')")
+      ts=
+      if command -v tailscale >/dev/null; then
+        for s in '' /run/tailscale*/tailscaled.sock; do
+          if [ \"\$(tailscale \${s:+--socket=\$s} ip -4 2>/dev/null)\" = \"\$IP\" ]; then
+            ts=\"tailscale \${s:+--socket=\$s}\"
+            break
+          fi
+        done
+      fi
+      in=0 out=0
+      if [ -n \"\$ts\" ]; then
+        \$ts debug prefs 2>/dev/null | jq -e .RouteAll >/dev/null && in=1
+        \$ts status --json --peers=false 2>/dev/null | jq -e --arg s \"\$subnet\" '.Self.PrimaryRoutes // [] | index(\$s)' >/dev/null && out=1
+      fi
+      case \$in\$out in 11) echo in/out ;; 10) echo in ;; 01) echo out ;; *) echo none ;; esac"
+
+    if out=$(on "$host" "$check" 2>/dev/null | tr -d '\r'); then
+      rev=$(head -n 1 <<< "$out")
+      routes=$(tail -n 1 <<< "$out")
       revs+=("$rev")
-      printf '%-16s %s\n' "$node" "${rev:0:12}"
+      printf '%-16s %-14s %s\n' "$node" "${rev:0:12}" "$routes"
     else
       unreachable+=("$node")
-      printf '%-16s %s\n' "$node" unreachable
+      printf '%-16s %-14s %s\n' "$node" unreachable -
     fi
   done
 
@@ -709,6 +732,7 @@ status() {
   if [ ${#unreachable[@]} -gt 0 ]; then
     warn "unreachable: ${unreachable[*]}"
   fi
+
 }
 
 probe() {
