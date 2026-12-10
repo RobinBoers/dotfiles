@@ -106,6 +106,9 @@ static files. The `dupunk.to` cluster has three nodes:
 | `oct` | `oct.dupunk.to` | `100.93.30.19`   | `10.42.2.0/24`   | runner, builder  | Zeist, NL        |
 | `dec` | `dec.dupunk.to` | `100.86.248.63`  | `10.42.3.0/24`   | runner, builder  | Schiedam, NL     |
 
+The Clusterfile also lists `chrono` (`chrono.dupunkto.org`, `136.144.165.217`, `10.42.0.0/24`),
+the public ingress. It is not on the tailnet.
+
 Relevant repositories (remote `du:dupunkto/<name>`):
 
 - `~/projects/personal/cluster`: cluster definition. `Clusterfile` (nodes,
@@ -121,6 +124,11 @@ Relevant repositories (remote `du:dupunkto/<name>`):
 Each node has a docker bridge network `punctual` on its own subnet, and advertises
 that subnet as a tailscale subnet route. Nodes accept each other's routes, so
 containers talk L3 across nodes without SNAT.
+
+Because peers reach container IPs directly, `punctual` is created with
+`com.docker.network.bridge.gateway_mode_ipv4/ipv6=nat-unprotected`. Docker 28+ otherwise
+drops forwarded traffic to unpublished container ports (`trusted_host_interfaces` and
+`allow-direct-routing` only cover published ports). Outbound traffic is still masqueraded.
 
 ### dnz
 
@@ -208,5 +216,3 @@ Caveats:
 
 - Host-originated connections to tailnet IPs leave as delta, including dnz's
   queries to its peers. Fine because we do not use ACLs in the tailnet.
-
-- The `punctual` network has `trusted_host_interfaces: tailscale1`.
