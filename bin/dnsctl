@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+API = "https://api.bhosted.nl/v1"
+TTL = 3600
+ADDRESS_TYPES = {"A", "AAAA", "CNAME", "ALIAS"}
+
+class DnsError(Exception):
+    pass
+
+def usage():
+    print("Usage: dnsctl <command> [args] [opts]")
+    print()
+    print("COMMANDS")
+    print("  domains                                List domains in the account.")
+    print("  list <domain>                          List record sets.")
+    print("  export <domain>                        Print the zone in BIND format.")
+    print("  set <domain> <name> <type> <value>...  Replace the record set, clearing conflicting")
+    print("                                         A/AAAA/CNAME/ALIAS sets at <name>.")
+    print("  add <domain> <name> <type> <value>...  Add values to a record set.")
+    print("  del <domain> <name> <type> [value...]  Delete a record set, or only the given values.")
+    print()
+    print("Use @ as <name> for the zone apex. Values use zone file notation,")
+    print("so hostnames need a trailing dot.")
+    print()
+    print("OPTIONS")
+    print("  -h, --help                             Show this help.")
+    print("  -n, --dry-run                          Show changes without applying them.")
+    print("  -t, --type <type>                      Only list record sets of <type>.")
+    print("      --name <name>                      Only list record sets at <name>.")
+    print("      --json                             Print JSON.")
+    print("      --ttl <seconds>                    TTL for set and add (default: 3600).")
+    raise SystemExit(0)
+
+def load_config():
+    directory = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser()
+    path = directory / "dnsctl.yml"
+    if not path.exists():
+        return {}
+    config = {}
+    for line_number, line in enumerate(path.read_text().splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" not in line:
+            raise DnsError(f"invalid config on line {line_number}")
+        key, value = (part.strip() for part in line.split(":", 1))
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        config[key] = value
+    return config
+
+def token():
+    if os.environ.get("BHOSTED_TOKEN"):
+        return os.environ["BHOSTED_TOKEN"]
+    config = load_config()
+    if config.get("token"):
+        return config["token"]
+    if config.get("token_cmd"):
+        result = subprocess.run(["sh", "-c", config["token_cmd"]], capture_output=True, text=True)
+        if result.returncode != 0:
+            raise DnsError(result.stderr.strip() or "token_cmd failed")
+        return result.stdout.strip()
+    raise DnsError("set BHOSTED_TOKEN, or token or token_cmd in dnsctl.yml")
+
+class Api:
+    def __init__(self, token):
+        self.token = token
+
+    def request(self, method, path, body=None):
+        request = urllib.request.Request(
+            API + path,
+            method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                payload = response.read()
+        except urllib.error.HTTPError as error:
+            raise DnsError(f"{method} {path}: {error.code} {describe(error.read())}")
+        except urllib.error.URLError as error:
+            raise DnsError(f"{method} {path}: {error.reason}")
+        return json.loads(payload) if payload.strip() else None
+
+def describe(payload):
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return payload.decode(errors="replace").strip()
+    details = [f"{field}: {message}" for field, messages in data.get("errors", {}).items() for message in messages]
+    return "; ".join([data.get("message", "")] + details).strip("; ")
+
+class Zone:
+    def __init__(self, api, domain):
+        self.api = api
+        self.domain = domain.lower().rstrip(".")
+        self.path = f"/domains/{self.domain}/dns"
+
+    def relative(self, name):
+        name = name.lower().rstrip(".")
+        if name in ("", "@", self.domain):
+            return "@"
+        suffix = "." + self.domain
+        return name[: -len(suffix)] if name.endswith(suffix) else name
+
+    def records(self):
+        return self.api.request("GET", self.path)
+
+    def lookup(self, name, kind):
+        return next((r for r in self.records() if r["name"] == name and r["type"] == kind), None)
+
+    def put(self, record):
+        self.api.request("PATCH", self.path, {"dnsRecord": record})
+
+    def delete(self, name, kind, content=None):
+        record = {"name": name, "type": kind}
+        if content:
+            record["content"] = content
+        self.api.request("DELETE", self.path, {"dnsRecord": record})
+
+    def export(self):
+        return self.api.request("GET", self.path + "/export")["export"]
+
+def show(record):
+    return f"{record['name']:<30} {record['ttl']:>6} {record['type']:<6} {' '.join(record['content'])}"
+
+def conflicts(kind):
+    if kind in ("CNAME", "ALIAS"):
+        return ADDRESS_TYPES - {kind}
+    if kind in ("A", "AAAA"):
+        return {"CNAME", "ALIAS"}
+    return set()
+
+def cmd_domains(api, args):
+    domains = api.request("GET", "/domains")
+    if args.json:
+        print(json.dumps(domains, indent=2))
+        return
+    for domain in domains:
+        print(f"{domain['name']:<30} {domain['state']} {domain.get('renewDate') or ''}")
+
+def cmd_list(zone, args):
+    records = [
+        record
+        for record in zone.records()
+        if (not args.type or record["type"] == args.type.upper())
+        and (args.name is None or record["name"] == zone.relative(args.name))
+    ]
+    if args.json:
+        print(json.dumps(records, indent=2))
+    else:
+        for record in records:
+            print(show(record))
+
+def cmd_export(zone, args):
+    print(zone.export(), end="")
+
+def cmd_set(zone, args):
+    name, kind = zone.relative(args.name), args.type.upper()
+    wanted = {"name": name, "type": kind, "ttl": args.ttl, "content": args.values}
+    records = zone.records()
+    current = next((r for r in records if r["name"] == name and r["type"] == kind), None)
+    clashing = [r for r in records if r["name"] == name and r["type"] in conflicts(kind)]
+
+    if current == wanted and not clashing:
+        print(f"Unchanged {show(wanted)}")
+        return
+    for record in clashing:
+        print(f"Delete {show(record)}")
+    print(f"Set {show(wanted)}")
+    if args.dry_run:
+        return
+
+    deleted = []
+    try:
+        for record in clashing:
+            zone.delete(record["name"], record["type"])
+            deleted.append(record)
+        zone.put(wanted)
+    except DnsError:
+        for record in deleted:
+            print(f"Restore {show(record)}", file=sys.stderr)
+            zone.put(record)
+        raise
+
+def cmd_add(zone, args):
+    name, kind = zone.relative(args.name), args.type.upper()
+    current = zone.lookup(name, kind)
+    content = (current["content"] if current else []) + [v for v in args.values if not current or v not in current["content"]]
+    record = {"name": name, "type": kind, "ttl": current["ttl"] if current else args.ttl, "content": content}
+    if current == record:
+        print(f"Unchanged {show(record)}")
+        return
+    print(f"Set {show(record)}")
+    if not args.dry_run:
+        zone.put(record)
+
+def cmd_del(zone, args):
+    name, kind = zone.relative(args.name), args.type.upper()
+    current = zone.lookup(name, kind)
+    if not current:
+        raise DnsError(f"no {kind} record set at {name}")
+    if args.values:
+        missing = [v for v in args.values if v not in current["content"]]
+        if missing:
+            raise DnsError(f"{name} {kind} has no value {', '.join(missing)}")
+        print(f"Delete {name} {kind} {' '.join(args.values)}")
+    else:
+        print(f"Delete {show(current)}")
+    if not args.dry_run:
+        zone.delete(name, kind, args.values)
+
+def parser():
+    root = argparse.ArgumentParser(prog="dnsctl", add_help=False)
+    sub = root.add_subparsers(dest="command", required=True)
+
+    def command(name, func, zone=True):
+        p = sub.add_parser(name, add_help=False)
+        if zone:
+            p.add_argument("domain")
+        p.set_defaults(func=func, zone=zone)
+        return p
+
+    p = command("domains", cmd_domains, zone=False)
+    p.add_argument("--json", action="store_true")
+
+    p = command("list", cmd_list)
+    p.add_argument("-t", "--type")
+    p.add_argument("--name")
+    p.add_argument("--json", action="store_true")
+
+    command("export", cmd_export)
+
+    for name, func, nargs in (("set", cmd_set, "+"), ("add", cmd_add, "+"), ("del", cmd_del, "*")):
+        p = command(name, func)
+        p.add_argument("name")
+        p.add_argument("type")
+        p.add_argument("values", nargs=nargs)
+        p.add_argument("--ttl", type=int, default=TTL)
+        p.add_argument("-n", "--dry-run", action="store_true")
+
+    return root
+
+def main():
+    if len(sys.argv) < 2 or any(argument in ("-h", "--help") for argument in sys.argv[1:]):
+        usage()
+
+    args = parser().parse_args()
+    try:
+        api = Api(token())
+        args.func(Zone(api, args.domain) if args.zone else api, args)
+    except DnsError as error:
+        print(f"dnsctl: {error}", file=sys.stderr)
+        raise SystemExit(1)
+
+if __name__ == "__main__":
+    main()
