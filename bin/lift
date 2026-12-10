@@ -419,15 +419,18 @@ initialize_system() {
 
 initialize_network() {
   if ! quiet docker network inspect "$1"; then
-    quiet docker network create -d bridge ${2:+--subnet "$2"} "$1"
+    quiet docker network create -d bridge ${2:+--subnet "$2"} ${3:+--ipv6 --subnet "$3"} "$1"
     echo "Created network $1."
   fi
 
-  subnet=$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$1")
+  subnets=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$1")
 
-  if [ -n "$2" ] && [ "$subnet" != "$2" ]; then
-    warn "network $1 has subnet $subnet instead of $2"
-  fi
+  for subnet in ${2:-} ${3:-}; do
+    if [[ " $subnets" != *" $subnet "* ]]; then
+      warn "network $1 has subnets ${subnets% } instead of ${2:-} ${3:-}"
+      break
+    fi
+  done
 }
 
 prelude() {
@@ -610,7 +613,7 @@ apply_on() {
 
   on "$host" "$(
     prelude
-    printf 'initialize_network %q %q\n' "$net" "$(node_get_or "$1" subnet '')"
+    printf 'initialize_network %q %q %q\n' "$net" "$(node_get_or "$1" subnet '')" "$(node_get_or "$1" subnet6 '')"
     echo 'umask 002'
     printf 'printf "%%s\\n" %q > /etc/lift/cluster.yml\n' "$(cat "$CLUSTERFILE")"
     printf 'printf "%%s\\n" %q > /etc/lift/cluster.env\n' "$env"
