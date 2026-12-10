@@ -59,6 +59,29 @@ try_key() {
   fi
 }
 
+# DNS helpers
+
+lookup() {
+  if ! has dig && ! has drill && ! has nslookup; then
+    err "dig, drill or nslookup is required for DNS lookups"
+  fi
+
+  if has dig; then
+    dig +short "$1" "$2" ${3:+"@$3"}
+  elif has drill; then
+    drill "$1" "$2" ${3:+"@$3"} | awk -v t="$1" '$4 == t { $1 = $2 = $3 = $4 = ""; sub(/^ +/, ""); print }'
+  else
+    nslookup -type="$1" "$2" ${3:+"$3"} | awk -v t="$1" '
+      t == "SRV" && $2 == "service" { print $4, $5, $6, $7 }
+      t == "A" && /^Address/ && !/#/ { print $NF }
+    '
+  fi || true
+}
+
+resolve() {
+  lookup A "$1" "${2:-}" | awk '/^[0-9.]+$/ && !n++'
+}
+
 # Config helpers
 
 get() {
@@ -188,17 +211,7 @@ discover() {
 }
 
 srv() {
-  if ! has dig && ! has drill && ! has nslookup; then
-    err "dig, drill or nslookup is required for SRV lookups"
-  fi
-
-  if has dig; then
-    dig +short SRV "_lift._tcp.$1"
-  elif has drill; then
-    drill SRV "_lift._tcp.$1" | awk '$4 == "SRV" { print $5, $6, $7, $8 }'
-  else
-    nslookup -type=SRV "_lift._tcp.$1" | awk '$2 == "service" { print $4, $5, $6, $7 }'
-  fi | sort -k1,1n -k2,2nr | awk '$1 ~ /^[0-9]+$/ { sub(/\.$/, "", $4); print $4 }' || true
+  lookup SRV "_lift._tcp.$1" | sort -k1,1n -k2,2nr | awk '$1 ~ /^[0-9]+$/ { sub(/\.$/, "", $4); print $4 }'
 }
 
 # Cluster helpers
@@ -593,7 +606,10 @@ apply_on() {
   echo "==> Applying ${2:0:12} to $host"
   net=$(cluster_get_or net "$NET")
 
-  env=$(printf 'NODE=%q\nHOST=%q\nNODES=%q\nNET=%q\n' "$1" "$host" "$(nodes | xargs)" "$net")
+  ip=$(resolve "${host#*@}" "$(cluster_get_or resolver '')")
+  [ -n "$ip" ] || warn "$1: could not resolve ${host#*@} (IP empty)"
+
+  env=$(printf 'NODE=%q\nHOST=%q\nIP=%q\nNODES=%q\nNET=%q\n' "$1" "$host" "$ip" "$(nodes | xargs)" "$net")
 
   old=$(on "$host" 'cat /etc/lift/cluster.rev 2>/dev/null' || true)
   changes=($(git diff --name-only "$old" "$2" -- '*.d/common' "*.d/$1" 2>/dev/null | cut -d/ -f1 | sort -u)) || changes=(*.d)
