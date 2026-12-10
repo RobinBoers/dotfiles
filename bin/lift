@@ -606,10 +606,11 @@ apply_on() {
   echo "==> Applying ${2:0:12} to $host"
   net=$(cluster_get_or net "$NET")
 
-  ip=$(resolve "${host#*@}" "$(cluster_get_or resolver '')")
+  resolver=$(cluster_get_or resolver '')
+  ip=$(resolve "${host#*@}" "$resolver")
   [ -n "$ip" ] || warn "$1: could not resolve ${host#*@} (IP empty)"
 
-  env=$(printf 'NODE=%q\nHOST=%q\nIP=%q\nNODES=%q\nNET=%q\n' "$1" "$host" "$ip" "$(nodes | xargs)" "$net")
+  env=$(printf 'NODE=%q\nHOST=%q\nIP=%q\nNODES=%q\nNET=%q\nRESOLVER=%q\n' "$1" "$host" "$ip" "$(nodes | xargs)" "$net" "$resolver")
 
   old=$(on "$host" 'cat /etc/lift/cluster.rev 2>/dev/null' || true)
   changes=($(git diff --name-only "$old" "$2" -- '*.d/common' "*.d/$1" 2>/dev/null | cut -d/ -f1 | sort -u)) || changes=(*.d)
@@ -896,6 +897,11 @@ do_deploy() {
       approved=()
 
       for node in $targets; do
+        base=$(node_get_or "$node" base '')
+
+        # Nodes without a base don't host static files.
+        [ -n "$base" ] || continue
+
         host=$(at "$node")
 
         echo "==> Copying $label to $host"
@@ -903,14 +909,6 @@ do_deploy() {
         path="$dest"
 
         if ! is_absolute "$path"; then
-          base=$(node_get_or "$node" base '')
-
-          if [ -z "$base" ]; then
-            warn "$node: no base configured for relative target '$path'"
-            failed+=("$node")
-            continue
-          fi
-
           path=$(path_join "$base" "$path")
         fi
 
