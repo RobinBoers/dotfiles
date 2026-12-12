@@ -207,11 +207,39 @@ read-template() {
   if [ -z "$proto" ]; then
     echo 'pass!:'
   elif [ -f "$SEC_STORE/.sec/protos/$proto" ]; then
-    cat "$SEC_STORE/.sec/protos/$proto"
+    expand-template "$1" < "$SEC_STORE/.sec/protos/$proto"
   else
     warn "no template for '$proto'"
     printf 'proto: %s\npass!:\n' "$proto"
   fi
+}
+
+expand-template() {
+  # {N} is the Nth path segment from the root, {-N} the Nth from the end.
+  # Out of range segments expand to nothing.
+
+  IFS=/ read -ra segments <<< "$1"
+  template=$(cat) expanded=
+
+  while [[ $template =~ \{(-?[0-9]+)\} ]]; do
+    i=${BASH_REMATCH[1]}
+    [ "$i" -ge 0 ] || i=$((${#segments[@]} + i))
+
+    expanded+=${template%%"${BASH_REMATCH[0]}"*}
+    [ "$i" -lt 0 ] || expanded+=${segments[i]:-}
+    template=${template#*"${BASH_REMATCH[0]}"}
+  done
+
+  printf '%s\n' "$expanded$template"
+}
+
+set-password() {
+  password=$1 awk '
+    !body && /^pass!?:/ { $0 = substr($0, 1, index($0, ":")) " " ENVIRON["password"]; found = 1 }
+    /^$/ { body = 1 }
+    1
+    END { exit !found }
+  '
 }
 
 # Query helpers
@@ -622,7 +650,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     fi
 
     if [ -n "${3:-}" ]; then
-      edit "$path" "pass!: $3" "Add generated password for $path." 'force'
+      template=$(read-template "$path")
+      content=$(printf '%s\n' "$template" | set-password "$3") || content="pass!: $3"$'\n'$template
+      edit "$path" "$content" "Add generated password for $path." 'force'
     else
       edit "$path" "$(read-template "$path" "${2:-}")" "Add $path."
     fi
@@ -679,12 +709,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
       content=$(decrypt "$SEC_STORE/$path.gpg")
 
-      content=$(printf '%s\n' "$content" | password=$password awk '
-        !body && /^pass!?:/ { $0 = substr($0, 1, index($0, ":")) " " ENVIRON["password"]; found = 1 }
-        /^$/ { body = 1 }
-        1
-        END { exit !found }
-      ') || err "$path has no 'pass' field"
+      content=$(printf '%s\n' "$content" | set-password "$password") || err "$path has no 'pass' field"
 
       printf '%s\n' "$content" | encrypt "$SEC_STORE/$path.gpg"
       commit "Replace password of $path with a generated one." "$path.gpg"
