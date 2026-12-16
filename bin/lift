@@ -374,6 +374,14 @@ changed() {
   [[ ${changes[$1]+_} ]]
 }
 
+cascade() {
+  [ "$MODE" = provision ] || return 0
+
+  for name; do
+    wanted[$name]=1
+  done
+}
+
 bootstrap() {
   for f in /etc/lift/*.env /etc/lift/bootstrap.d/*; do
     source "$f"
@@ -465,7 +473,7 @@ prelude() {
 		warn() { echo >&2 "lift: warning: $1"; }
 	EOF
 
-  declare -f target changed bootstrap initialize_system initialize_network
+  declare -f target changed cascade bootstrap initialize_system initialize_network
 }
 
 payload() {
