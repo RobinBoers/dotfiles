@@ -35,11 +35,14 @@ if [[ $OSTYPE != darwin* ]]; then
 fi
 
 # Options
-alias cat="bat --paging=never --style=plain --color=auto"
 alias feh="feh -Z --scale-down"
 alias less="less -QFr"
 alias wget='wget -c' # Resume downloads by default
 alias code="code --password-store='gnome-libsecret'" # Make VSCode work in WM
+
+if has bat; then
+  alias cat="bat --paging=never --style=plain --color=auto"
+fi
 
 # Helix is named differently on Arch
 if has helix; then
@@ -68,9 +71,14 @@ alias tq="tomlq"
 alias lg="lazygit"
 
 # ls shortcodes
-alias ls="eza -G --group-directories-first"
 alias la="ls -A"
-alias ll="ls -l --smart-group --no-quotes"
+
+if has eza; then
+  alias ls="eza -G --group-directories-first"
+  alias ll="ls -l --smart-group --no-quotes"
+else
+  alias ll="ls -l"
+fi
 
 # Niceities
 # I don't particularly like vi but this is muscle memory
