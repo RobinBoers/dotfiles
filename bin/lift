@@ -485,6 +485,18 @@ run_on() {
   on "$(at "$1")" "$(payload "${@:2}")"
 }
 
+# Build helpers
+
+tool_versions() {
+  [ -f .tool-versions ] || return 0
+
+  awk '!/^[[:space:]]*(#|$)/ {
+    name = toupper($1)
+    gsub(/[^A-Z0-9]/, "_", name)
+    print name "_VERSION=" $2
+  }' .tool-versions
+}
+
 # Public API
 
 alias() {
@@ -869,6 +881,12 @@ do_deploy() {
       buildroot="${DELEGATE_FILE:+$(dirname "$DELEGATE_FILE")}"
 
       [ -n "$buildroot" ] && pushd "$buildroot" >/dev/null
+
+      readarray -t versions < <(tool_versions)
+      for version in "${versions[@]}"; do
+        args+=(--build-arg "$version")
+      done
+
       with "$builder" docker build "${args[@]}" .
       [ -n "$buildroot" ] && popd >/dev/null
 
