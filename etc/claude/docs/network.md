@@ -42,31 +42,13 @@ and private servers in `94.124.124.x`.
 Keys live in `~/.ssh/`: `sweet` (the main personal key, used for all Tailnet +
 the `94.124.122.x` boxes), `github`, `11networks`, `maakotheek`, `solis`.
 
-Some `*.dupunk.to` names resolve through `dn`z (see below), so if a node's `dnz` container
+Some `*.dupunk.to` names resolve through `dnz` (see below), so if a node's `dnz` container
 is down, its SSH alias hangs. If that is the case, fall back to MagicDNS (`ssh october`)
 or a direct `100.x.x.x` or `94.x.x.x` IP.
 
 ## Tailscale
 
-Tailnet MagicDNS suffix: `tail843f1f.ts.net`. Nodes are reachable by short
-name (e.g. `november`) when MagicDNS is up, or by their `100.x` CGNAT IP.
-
-### Own devices (`axcelott`)
-
-| Name        | IP                | OS    | Notes                        |
-|-------------|-------------------|-------|------------------------------|
-| `november`  | `100.113.201.50`  | linux | Synology NAS                 |
-| `october`   | `100.93.30.19`    | linux | Beelink (Arch Linux)         |
-| `moo`       | `100.116.38.118`  | macOS | personal MacBook             |
-| `beta`      | `100.112.149.28`  | macOS | work MacBook                 |
-| `lambda`    | `100.99.153.109`  | iOS   | iPhone                       |
-| `xi`        | `100.127.119.70`  | iOS   | iPad                         |
-| `alpha`     | `100.96.70.16`    | linux | ThinkPad (Alpine Linux)      |
-| `delta`     | `100.66.2.82`     | linux | Beelink (Arch Linux)         |
-| `zeta`      | ??                | linux | Raspberry Pi (Raspbian)      |
-
-The `delta` and `october` devices are a single physical machine with two tailscaled
-instances, both in kernel mode (see below).
+The `dupunkto.org` tailnet is shared with three other people (Gijs, Mika, Sem). It has the MagicDNS suffix `tail843f1f.ts.net`.
 
 We have also setup aliases on `*.dupunk.to` using an in-house tool called
 `tailmirror`, which creates (public) A-records for devices in our tailnet. The
@@ -76,13 +58,41 @@ For servers two variants exist: `november.dupunk.to` and `nov.dupunk.to`.
 
 Inside the tailnet, split DNS shadows some of these records for `dnz` (see below).
 
-### Shared devices (other users)
+There is also a second tailnet, `support.dupunkto.org`, which we use to remote into devices of friends and family.
 
-These belong to other people but are visible/reachable on the shared tailnet:
+### Own devices (`axcelott`)
+
+| Name        | IP                | OS    | Notes                        |
+|-------------|-------------------|-------|------------------------------|
+| `november`  | `100.113.201.50`  | linux | Synology NAS                 |
+| `october`   | `100.93.30.19`    | linux | Beelink (Arch Linux)         |
+| `moo`       | `100.116.38.118`  | macOS | personal MacBook             |
+| `beta`      | `100.68.104.72`   | macOS | work MacBook                 |
+| `lambda`    | `100.81.147.31`   | iOS   | iPhone                       |
+| `xi`        | `100.72.128.116`  | iOS   | iPad                         |
+| `alpha`     | `100.96.70.16`    | linux | ThinkPad (Alpine Linux)      |
+| `delta`     | `100.66.2.82`     | linux | Beelink (Arch Linux)         |
+| `zeta`      | ??                | linux | Raspberry Pi (Raspbian)      |
+
+The `delta` and `october` devices are a **single physical machine** with two tailscaled
+instances, both in kernel mode (see below).
+
+There are two tagged devices:
+
+| Name        | IP                | Tag           | Notes                           |
+|-------------|-------------------|---------------|---------------------------------|
+| `omega`     | `100.111.219.21`  | `tag:vpn`     | `vpn` container on nov          |
+| `chrono`    | `100.66.18.126`   | `tag:ingress` | TransIP VPS for public ingress  |
+
+### Other members' devices
+
+These belong to other people but are visible/reachable on the tailnet:
 
 - `gijs6`: `december`, `helium`, `lithium`, `sodium`.
 - `mika`: `february` `basil`, `chives`, `leeks`, `shallot`.
 - `pot`: `june`, `antegria`, `arstotzka`, `kolechia`.
+
+All three are full members.
 
 ## Servers, what's what
 
