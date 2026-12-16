@@ -57,7 +57,7 @@ name (e.g. `november`) when MagicDNS is up, or by their `100.x` CGNAT IP.
 |-------------|-------------------|-------|------------------------------|
 | `november`  | `100.113.201.50`  | linux | Synology NAS                 |
 | `october`   | `100.93.30.19`    | linux | Beelink (Arch Linux)         |
-| `moo`       | `100.115.224.82`  | macOS | personal MacBook             |
+| `moo`       | `100.116.38.118`  | macOS | personal MacBook             |
 | `beta`      | `100.112.149.28`  | macOS | work MacBook                 |
 | `lambda`    | `100.99.153.109`  | iOS   | iPhone                       |
 | `xi`        | `100.127.119.70`  | iOS   | iPad                         |
