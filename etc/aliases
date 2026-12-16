@@ -37,7 +37,7 @@ fi
 # Options
 alias feh="feh -Z --scale-down"
 alias less="less -QFr"
-alias wget='wget -c' # Resume downloads by default
+alias wget="wget -c" # Resume downloads by default
 alias code="code --password-store='gnome-libsecret'" # Make VSCode work in WM
 
 if has bat; then
@@ -50,8 +50,7 @@ if has helix; then
 fi
 
 # File management
-alias rm='rm -I --preserve-root' # Ask if deleting more than three files
-alias rm="rm -r" # Allow to remove directories by defaykt
+alias rm="rm -rI" # Allow to remove directories by default
 alias cp="cp -i" # Warn before overwriting existing files
 alias mv="mv -i" # Warn before overwriting existing files
 alias rmf="rm -rf"
@@ -148,7 +147,6 @@ alias glibc="LANG=en_US.UTF-8 bwrap --bind $DEBIAN_CHROOT / --dev-bind /dev /dev
 
 # Tell various programs to respect the XDG specification
 alias ssh="$GIT_SSH_COMMAND"
-alias wget="wget --hsts-file=$XDG_DATA_HOME/wget-hsts"
 
 # Grep patterns
 alias extract_url="grep -o -E 'https?://[][[:alnum:]._~:/?#@!\$&\'()*+,;%-]+'"
