@@ -2,22 +2,22 @@ case $OSTYPE in
   darwin*)
     alias gimme="brew install"
     alias yeet="brew uninstall"
-    alias voom="brew update && brew upgrade && mas update"
+    alias moar="brew update && brew upgrade && mas update"
     ;;
 
   linux*)
     if has paru; then
       alias gimme="paru -S"
       alias yeet="paru -Rns"
-      alias voom="paru -Syu"
+      alias moar="paru -Syu"
     elif has apt; then
       alias gimme="sudo apt install"
       alias yeet="sudo apt remove"
-      alias voom="sudo apt update && sudo apt upgrade"
+      alias moar="sudo apt update && sudo apt upgrade"
     elif has apk; then
       alias gimme="doas apk add"
       alias yeet="doas apk del"
-      alias voom="doas apk -U upgrade"
+      alias moar="doas apk -U upgrade"
     fi
     ;;
 esac
