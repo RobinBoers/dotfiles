@@ -1,6 +1,9 @@
 #!/bin/sh -eu
 # Claude Code hook to send desktop notifications.
 
+# Rex sends its own notifications for sessions running in its panes.
+[ -n "${REX_BLOCK:-}" ] && exit 0
+
 required jq
 
 payload="$(cat)"
