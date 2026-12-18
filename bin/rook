@@ -16,6 +16,8 @@ required trivy
 : "${ROOK_FEEDS=
 https://seclists.org/rss/oss-sec.rss
 https://www.php.net/releases/feed.php
+https://github.com/craftcms/cms/releases.atom
+https://wordpress.org/news/category/security/feed/
 https://nodejs.org/en/feed/vulnerability.xml
 https://archlinux.org/feeds/news/
 https://ubuntu.com/security/notices/rss.xml
@@ -106,6 +108,8 @@ The servers run various versions of Ubuntu, Arch Linux and Synology DSM. An
 item about one of those is relevant, with `repos` empty, when it asks for
 manual intervention or fixes a vulnerability in a package such a server
 plausibly has.
+A WordPress site runs on a server at 11networks, outside the inventory. A
+WordPress item is relevant, with `repos` empty, when it fixes a vulnerability.
 Most items are not relevant. A relevant item is urgent by the same standard as
 an advisory.
 
