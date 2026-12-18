@@ -1,4 +1,5 @@
-lalt - return : osascript -e 'tell application "Terminal" to do script ""' -e 'tell application "Terminal" to activate'
+lalt - return : open -a Rex && /opt/homebrew/bin/rex do client.tab.new
+lalt + shift - return : open -a Rex && /opt/homebrew/bin/rex do pane.split direction=auto
 lalt - q : /opt/homebrew/bin/yabai -m window --close
 
 lalt + shift - s : /Users/axcelott/bin/darwin/screenshot
