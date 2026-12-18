@@ -34,6 +34,7 @@ ROOK_RUNS=$ROOK_DATA_DIR/runs
 ROOK_LATEST=$ROOK_DATA_DIR/latest
 ROOK_IGNORES=$ROOK_DATA_DIR/ignores.json
 ROOK_SEEN=$ROOK_DATA_DIR/seen.json
+ROOK_PENDING=$ROOK_DATA_DIR/pending.json
 ROOK_VERDICTS=$ROOK_DATA_DIR/verdicts.json
 
 : "${ROOK_LIMIT:=150}" # Maximum new assesments per scan, to limit token usage.
@@ -147,6 +148,7 @@ mkdir -p "$ROOK_DATA_DIR"
 
 [ -f "$ROOK_IGNORES" ] || echo '[]' >"$ROOK_IGNORES"
 [ -f "$ROOK_SEEN" ] || echo '{}' >"$ROOK_SEEN"
+[ -f "$ROOK_PENDING" ] || echo '[]' >"$ROOK_PENDING"
 [ -f "$ROOK_VERDICTS" ] || echo '{}' >"$ROOK_VERDICTS"
 
 # Repo helpers
@@ -459,6 +461,7 @@ cmd_scan() {
 			title: .Title,
 			url: .PrimaryURL
 		}]
+		| map(select(.package != "linux-libc-dev"))
 		| unique_by(.key)
 		| map(. + {new: ($seen != null and (.key as $k | $seen | index($k) | not))})
 	' >"$dir/hits.json"
@@ -516,19 +519,35 @@ cmd_scan() {
 	# Filter for only new items. On initial run, everything
 	# counts as "seen", in order to not drown the agent.
 
-	jq --slurpfile seen "$ROOK_SEEN" '
-		map(select(.feed as $f | .id as $i | $seen[0] | has($f) and (.[$f] | index($i) | not)))
-		| unique_by(.id)
-	' "$dir/feeds.json" >"$dir/news.json"
+	# Feeds only hold recent items, so unassessed news is
+	# queued in case it's gone from the feed by the next scan.
+
+	if [ "$scope" = 'all' ]; then
+		jqi "$ROOK_PENDING" --slurpfile seen "$ROOK_SEEN" --slurpfile items "$dir/feeds.json" '
+			. + ($items[0] | map(select(.feed as $f | .id as $i | $seen[0] | has($f) and (.[$f] | index($i) | not))))
+			| unique_by(.id)
+		'
+		cp "$ROOK_PENDING" "$dir/news.json"
+	else
+		echo '[]' >"$dir/news.json"
+	fi
 
 	jqi "$ROOK_SEEN" --slurpfile items "$dir/feeds.json" '
 		. + ($items[0] | group_by(.feed) | map({key: .[0].feed, value: map(.id)}) | from_entries)
 	'
 
-	jq --slurpfile v "$ROOK_VERDICTS" '
+	if [ -e "$ROOK_LATEST/candidates.json" ]; then
+		prev=$ROOK_LATEST/candidates.json
+	else
+		prev=/dev/null
+	fi
+
+	# Candidates of the previous scan without a verdict exceeded the limit.
+	jq --slurpfile v "$ROOK_VERDICTS" --slurpfile prev "$prev" '
 		def rank: {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}[.] // 0;
 
-		group_by(.id)
+		($prev[0] // [] | map(.id)) as $backlog
+		| group_by(.id)
 		| map({
 			id: .[0].id,
 			severity: (map(.severity) | max_by(rank)),
@@ -537,14 +556,14 @@ cmd_scan() {
 			new: any(.new),
 			hits: map({source, kind, repos, stages, package, installed, fixed})
 		})
-		| map(select(.new or ($v[0][.id] == null and .severity == "CRITICAL")))
+		| map(select(.new or ($v[0][.id] == null and (.severity == "CRITICAL" or (.id | IN($backlog[]))))))
 		| sort_by([-(.severity | rank), (.new | not)])
 	' "$dir/open.json" >"$dir/candidates.json"
 
 	count=$(jq length "$dir/candidates.json")
 
 	if [ "$count" -gt "$ROOK_LIMIT" ]; then
-		warn "$count advisories to assess, only the first $ROOK_LIMIT are processed to limit token usage"
+		warn "$count advisories to assess, only the first $ROOK_LIMIT are processed to limit token usage, the rest is left for the next scan"
 	fi
 
 	jq --argjson n "$ROOK_LIMIT" '.[0:$n]' "$dir/candidates.json" >"$dir/advisories.json"
@@ -576,13 +595,19 @@ cmd_scan() {
 			echo '<ignores>'
 			cat "$dir/ignores.json"
 			echo '</ignores>'
-		} | claude -p --name rook --output-format json $TOOLS >"$dir/claude.json"
+		} | claude -p --name rook --output-format json $TOOLS >"$dir/claude.json" || true
+
+		if ! quiet jq -e '.is_error == false' "$dir/claude.json"; then
+			reason=$(swallow jq -r '.result // .subtype // empty' "$dir/claude.json" || true)
+			err "claude: ${reason:-no usable output}"
+		fi
 
 		jq -r .session_id "$dir/claude.json" >"$dir/session"
 
 		# We ask for bare JSON, but AI models may be dumb and return markdown anyway.
 		# So we accept (well, tolerate) fenced replies too.
-		jq -r .result "$dir/claude.json" | sed '/^```/d' | jq . >"$dir/assessment.json"
+		jq -r .result "$dir/claude.json" | sed '/^```/d' | jq -e 'objects' >"$dir/assessment.json" ||
+			err "claude did not reply with valid JSON"
 	fi
 
 	jqi "$ROOK_VERDICTS" --slurpfile adv "$dir/advisories.json" --slurpfile a "$dir/assessment.json" \
@@ -624,6 +649,7 @@ cmd_scan() {
 	fi
 
 	ln -sfn "$dir" "$ROOK_LATEST"
+	echo '[]' >"$ROOK_PENDING"
 
 	urgent=$(jq -r --slurpfile ig "$dir/ignores.json" --arg t "$today" "$IGNORING"'
 		.findings | ignoring($ig[0]; $t)
