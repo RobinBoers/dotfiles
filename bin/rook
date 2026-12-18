@@ -576,7 +576,7 @@ cmd_scan() {
 			echo '<ignores>'
 			cat "$dir/ignores.json"
 			echo '</ignores>'
-		} | claude -p --output-format json $TOOLS >"$dir/claude.json"
+		} | claude -p --name rook --output-format json $TOOLS >"$dir/claude.json"
 
 		jq -r .session_id "$dir/claude.json" >"$dir/session"
 
