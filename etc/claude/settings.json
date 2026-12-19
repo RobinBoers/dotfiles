@@ -59,6 +59,24 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/bin/mem hook claude"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/bin/mem hook claude"
+          }
+        ]
       }
     ]
   },
@@ -74,6 +92,7 @@
   },
   "feedbackDrafts": "off",
   "promptSuggestionEnabled": false,
+  "autoMemoryEnabled": false,
   "autoUpdatesChannel": "stable",
   "tui": "fullscreen",
   "skipDangerousModePermissionPrompt": true,
