@@ -49,7 +49,7 @@ esac
 
 # Use `sec` for SSH keys
 export SSH_ASKPASS=askpass
-export SSH_ASKPASS_REQUIRE=prefer
+export SSH_ASKPASS_REQUIRE=force
 
 # Used for Bakefiles
 export DEPLOY="rsync -ciavuP --delete --exclude .git --exclude Bakefile"
