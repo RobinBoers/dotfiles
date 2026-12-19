@@ -865,32 +865,62 @@ cmd_hook() {
 
 # Completion
 
+complete_conversations() {
+  conversation_list | sed -e 's|^conversations/||' -e 's|\.md.*||'
+}
+
+complete_cwds() {
+  conversation_list | awk -F $'\x1f' '$3 != "" && !seen[$3]++ { print $3 }'
+}
+
 cmd_complete() {
   (($# == 0)) || shift
-  words=()
+  words=() expect=
 
   while (($# > 1)); do
-    [[ $1 == -* ]] || words+=("$1")
+    if [[ -n $expect ]]; then
+      expect=
+    else
+      case ${words[0]:-}:${words[1]:-}:$1 in
+        transcript:ls:--cwd|transcript:list:--cwd|context:*:--cwd|search:*:--cwd) expect=cwd ;;
+        transcript:ls:-c|transcript:list:-c|context:*:-c|search:*:-c|search:*:-[kt]*c) expect=cwd ;;
+        transcript:ls:--since|transcript:list:--since) expect=text ;;
+        knowledge:commit:--from) expect=conversation ;;
+        knowledge:commit:-m|knowledge:commit:--message) expect=text ;;
+        *:-*) ;;
+        *) words+=("$1") ;;
+      esac
+    fi
     shift
   done
 
   cur=${1:-}
 
-  case ${#words[@]}:${words[0]:-}:${words[1]:-} in
-    0::) printf '%s\n' init transcript knowledge context search sync consolidate hook completions ;;
-    1:transcript:) printf '%s\n' ls show import ;;
-    1:knowledge:) printf '%s\n' ls show commit ;;
-    1:hook:) echo claude ;;
-    1:completions:) printf '%s\n' bash zsh ;;
-    2:transcript:show)
-      for f in "$MEM_ROOT"/conversations/*.md; do
-        [[ -f $f ]] || continue
-        f=${f##*/}
-        printf '%s\n' "${f%.md}"
-      done
-      ;;
-    *:knowledge:show|*:knowledge:commit) knowledge_list ;;
-  esac | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
+  {
+    case $expect in
+      cwd) complete_cwds ;;
+      conversation) complete_conversations ;;
+      text) ;;
+      *)
+        case ${#words[@]}:${words[0]:-}:${words[1]:-}:$cur in
+          0:::-*) printf '%s\n' -h --help ;;
+          *:transcript:ls:-*|*:transcript:list:-*) printf '%s\n' -c --cwd --since --unconsolidated ;;
+          *:knowledge:commit:-*) printf '%s\n' --from -m --message ;;
+          *:context:*:-*) printf '%s\n' -c --cwd ;;
+          *:search:*:-*) printf '%s\n' -c --cwd -k --only-knowledge -t --only-transcripts ;;
+          *:consolidate:*:-*) echo --summaries ;;
+          *:-*) ;;
+          0:*) printf '%s\n' init transcript knowledge context search sync consolidate hook completions ;;
+          1:transcript:*) printf '%s\n' ls show import ;;
+          1:knowledge:*) printf '%s\n' ls show commit ;;
+          1:hook:*) echo claude ;;
+          1:completions:*) printf '%s\n' bash zsh ;;
+          2:transcript:show:*) complete_conversations ;;
+          2:knowledge:show:*|*:knowledge:commit:*) knowledge_list ;;
+        esac
+        ;;
+    esac
+  } | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
 }
 
 cmd_completions() {
