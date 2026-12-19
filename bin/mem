@@ -52,6 +52,9 @@ usage() {
   echo "  -k, --only-knowledge           Search knowledge only."
   echo "  -t, --only-transcripts         Search conversations only."
   echo
+  echo "CONSOLIDATE OPTIONS"
+  echo "      --summaries                Read summaries instead of full transcripts."
+  echo
   echo "COMMIT OPTIONS"
   echo "      --from <session>           Session the knowledge came from. Repeatable."
   echo "  -m, --message <message>        Commit message."
@@ -61,6 +64,7 @@ usage() {
 
 CONTEXT_BUDGET=16384 # ~4k tokens.
 CONTEXT_RECENT=5
+CONSOLIDATE_BUDGET=100000 # ~25k tokens per batch.
 SEARCH_LIMIT=200
 
 # Output helpers
@@ -710,7 +714,11 @@ cmd_knowledge_commit() {
   repo_git "${args[@]}" -- "${staged[@]}"
 
   unlock
-  detach sync
+
+  # A consolidation run syncs once, when it's done.
+  if [[ -z ${MEM_NESTED:-} ]]; then
+    detach sync
+  fi
 }
 
 cmd_context() {
@@ -759,6 +767,9 @@ cmd_search() {
 }
 
 cmd_consolidate() {
+  arg --define summaries --flag
+  arg --parse "$@"
+
   required claude
   repo_require
 
@@ -766,19 +777,53 @@ cmd_consolidate() {
     err "prompts/consolidate.md: no such file or directory"
   fi
 
-  pending=$(cmd_transcript_ls --unconsolidated)
+  batches=()
+  batch=
 
-  if [[ -z $pending ]]; then
+  while IFS=$'\x1f' read -r file session cwd started ended consolidated; do
+    [[ -z $consolidated ]] || continue
+
+    if [[ $summaries == 1 ]]; then
+      content=summary
+      body=$(conversation_summary "$MEM_ROOT/$file")
+    else
+      content=transcript
+      body=$(fm_body "$MEM_ROOT/$file")
+    fi
+
+    entry="<conversation id=\"${session:0:8}\" started=\"$started\" cwd=\"$cwd\" content=\"$content\">"
+    entry+=$'\n'$body$'\n</conversation>\n'
+
+    if [[ -n $batch ]] && ((${#batch} + ${#entry} > CONSOLIDATE_BUDGET)); then
+      batches+=("$batch")
+      batch=
+    fi
+
+    batch+=$entry
+  done < <(conversation_list)
+
+  if [[ -z $batch ]]; then
     step "Nothing to consolidate."
     return 0
   fi
 
+  batches+=("$batch")
+
   cd "$MEM_ROOT"
 
-  printf '%s\n\n<conversations>\n%s\n</conversations>\n' "$(<prompts/consolidate.md)" "$pending" |
-    MEM_NESTED=1 claude -p --model sonnet --no-session-persistence \
-    --permission-mode dontAsk \
-    --allowedTools 'Bash(mem *)' Read Grep Glob 'Edit(knowledge/**)' 'Write(knowledge/**)'
+  for i in "${!batches[@]}"; do
+    step "Consolidating batch $((i + 1))/${#batches[@]}"
+
+    if ! printf '%s\n\n%s' "$(<prompts/consolidate.md)" "${batches[i]}" |
+      MEM_NESTED=1 claude -p --model sonnet --no-session-persistence \
+        --permission-mode dontAsk \
+        --allowedTools 'Bash(mem *)' Read Grep Glob 'Edit(knowledge/**)' 'Write(knowledge/**)'; then
+      detach sync
+      err "consolidate: claude failed, rerun to continue"
+    fi
+  done
+
+  detach sync
 }
 
 cmd_sync() {
