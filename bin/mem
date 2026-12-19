@@ -444,7 +444,7 @@ context_header() {
   echo '- Both can be searched with `mem search <pattern>`.'
   echo
   echo "Knowledge is consolidated from conversations nightly, with git commit trailers (\`Session: <id>\`) linking back to conversations."
-  echo "(To trace back a transcript from a knowledge file, use \`git -C $(path_tilde "$MEM_ROOT") <file>\`.)"
+  echo "(To trace back a transcript from a knowledge file, use \`git -C $(path_tilde "$MEM_ROOT") log <file>\`.)"
   echo
   echo "Read memory files relevant to the topic of the conversation. Prefer knowledge files over conversation transcripts. Use transcripts only when tracing back specific decisions, or when the user references them."
   echo
