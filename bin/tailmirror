@@ -13,11 +13,6 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 API = "https://webservices.bhosted.com/dns"
-TAILNET = "dupunkto.org"
-ZONE = "dupunk.to"
-
-SLD = ZONE.split(".")[0]
-TLD = ZONE.split(".")[1]
 TTL = "3600"
 
 TAILNET_RANGES = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
@@ -78,10 +73,10 @@ def tailnet_ip(content):
         return None
     return ip.compressed if any(ip in net for net in TAILNET_RANGES) else None
 
-def desired_records(status):
-    tailnet = status.get("CurrentTailnet", {}).get("Name")
-    if tailnet != TAILNET:
-        raise TailmirrorError(f"connected to {tailnet or 'no tailnet'}, not {TAILNET}")
+def desired_records(status, tailnet):
+    current = status.get("CurrentTailnet", {}).get("Name")
+    if current != tailnet:
+        raise TailmirrorError(f"connected to {current or 'no tailnet'}, not {tailnet}")
 
     suffix = status.get("MagicDNSSuffix") or status.get("CurrentTailnet", {}).get("MagicDNSSuffix")
     if not suffix:
@@ -141,7 +136,7 @@ def load_config():
         raise TailmirrorError(f"cannot read {path}: {error}")
 
     config = {}
-    allowed = {"username", "password", "password_cmd"}
+    allowed = {"tailnet", "zone", "username", "password", "password_cmd"}
     for line_number, line in enumerate(lines, 1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -169,8 +164,16 @@ def command_password(command):
         raise TailmirrorError("password_cmd returned an empty password")
     return password
 
-def credentials():
-    config = load_config()
+def target(config):
+    tailnet = config.get("tailnet")
+    zone = config.get("zone", "").lower().rstrip(".")
+    if not tailnet or not zone:
+        raise TailmirrorError("set tailnet and zone in tailmirror.yml")
+    if not all(zone.partition(".")):
+        raise TailmirrorError(f"invalid zone: {zone}")
+    return tailnet, zone
+
+def credentials(config):
     username = os.environ.get("BHOSTED_USERNAME") or config.get("username")
     password = os.environ.get("BHOSTED_PASSWORD") or config.get("password")
     if not password and config.get("password_cmd"):
@@ -194,12 +197,14 @@ def response_error(root):
     return None
 
 class BHosted:
-    def __init__(self, username, password):
+    def __init__(self, username, password, zone):
+        sld, _, tld = zone.partition(".")
+        self.zone = zone
         self.common = {
             "user": username,
             "password": password,
-            "sld": SLD,
-            "tld": TLD,
+            "sld": sld,
+            "tld": tld,
         }
 
     def request(self, command, **values):
@@ -250,23 +255,23 @@ class BHosted:
         except TailmirrorError as error:
             if "Newly created record not found" not in str(error):
                 raise
-            created = any(record_key(record) == (name, kind, content) for record in self.records())
+            created = any(record_key(record, self.zone) == (name, kind, content) for record in self.records())
             if not created:
                 raise
 
     def delete(self, record_id):
         self.request("delrecord", id=record_id)
 
-def relative_name(name):
+def relative_name(name, zone):
     name = name.lower().rstrip(".")
-    suffix = "." + ZONE
+    suffix = "." + zone
     return name[: -len(suffix)] if name.endswith(suffix) else name
 
 def canonical_target(content):
     return content.lower().rstrip(".")
 
-def record_key(record):
-    return relative_name(record["name"]), record["type"], tailnet_ip(record["content"])
+def record_key(record, zone):
+    return relative_name(record["name"], zone), record["type"], tailnet_ip(record["content"])
 
 def managed(record):
     if record["type"] == "CNAME":
@@ -279,7 +284,7 @@ def reconcile(api, desired, dry_run):
     deletions = []
 
     for record in filter(managed, api.records()):
-        key = record_key(record)
+        key = record_key(record, api.zone)
         if key in wanted and key not in retained:
             retained.add(key)
         else:
@@ -291,11 +296,11 @@ def reconcile(api, desired, dry_run):
         return
 
     for record, name in deletions:
-        print(f"Delete {name}.{ZONE} {record['type']} {record['content']}")
+        print(f"Delete {name}.{api.zone} {record['type']} {record['content']}")
         if not dry_run:
             api.delete(record["id"])
     for name, kind, ip in additions:
-        print(f"Add {name}.{ZONE} {kind} {ip}")
+        print(f"Add {name}.{api.zone} {kind} {ip}")
         if not dry_run:
             api.add(name, kind, ip)
 
@@ -308,9 +313,11 @@ def main():
     arguments = parser.parse_args()
 
     try:
-        desired = desired_records(run_tailscale())
-        username, password = credentials()
-        reconcile(BHosted(username, password), desired, arguments.dry_run)
+        config = load_config()
+        tailnet, zone = target(config)
+        desired = desired_records(run_tailscale(), tailnet)
+        username, password = credentials(config)
+        reconcile(BHosted(username, password, zone), desired, arguments.dry_run)
     except TailmirrorError as error:
         die(error)
 
