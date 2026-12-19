@@ -54,6 +54,7 @@ usage() {
   echo
   echo "CONSOLIDATE OPTIONS"
   echo "      --summaries                Read summaries instead of full transcripts."
+  echo "      --skip                     Mark conversations as skipped instead of consolidating them."
   echo
   echo "COMMIT OPTIONS"
   echo "      --from <session>           Session the knowledge came from. Repeatable."
@@ -774,12 +775,43 @@ consolidate_missed() {
   ' <(printf '%s' "$1") -
 }
 
+consolidate_skip() {
+  lock
+
+  mapfile -t skipped < <(conversation_list | awk -F $'\x1f' '$6 == "" { print $1 }')
+
+  if ((${#skipped[@]} == 0)); then
+    unlock
+    step "Nothing to skip."
+    return 0
+  fi
+
+  for file in "${skipped[@]}"; do
+    fm_set "$MEM_ROOT/$file" consolidated skipped
+  done
+
+  repo_git add -- "${skipped[@]}"
+  repo_git commit --quiet -m "Skip ${#skipped[@]} conversations" -- "${skipped[@]}"
+
+  unlock
+
+  step "Skipped ${#skipped[@]} conversations."
+  detach sync
+}
+
 cmd_consolidate() {
   arg --define summaries --flag
+  arg --define skip --flag
   arg --parse "$@"
 
-  required claude
   repo_require
+
+  if [[ $skip == 1 ]]; then
+    consolidate_skip
+    return 0
+  fi
+
+  required claude
 
   if [[ ! -f $MEM_ROOT/prompts/consolidate.md ]]; then
     err "prompts/consolidate.md: no such file or directory"
@@ -928,7 +960,7 @@ cmd_complete() {
           *:knowledge:commit:-*) printf '%s\n' --from -m --message ;;
           *:context:*:-*) printf '%s\n' -c --cwd ;;
           *:search:*:-*) printf '%s\n' -c --cwd -k --only-knowledge -t --only-transcripts ;;
-          *:consolidate:*:-*) echo --summaries ;;
+          *:consolidate:*:-*) printf '%s\n' --summaries --skip ;;
           *:-*) ;;
           0:*) printf '%s\n' init transcript knowledge context search sync consolidate hook completions ;;
           1:transcript:*) printf '%s\n' ls show import ;;
