@@ -766,6 +766,14 @@ cmd_search() {
   grep -HniE -e "$pattern" -- "${targets[@]}" | awk -v n="$SEARCH_LIMIT" 'NR <= n'
 }
 
+# Re-importing a grown conversation clears its mark, so match on end time too.
+consolidate_missed() {
+  conversation_list | awk -F $'\x1f' '
+    NR == FNR { batch[$0]; next }
+    $6 == "" && ($2 FS $5) in batch { print $1 }
+  ' <(printf '%s' "$1") -
+}
+
 cmd_consolidate() {
   arg --define summaries --flag
   arg --parse "$@"
@@ -777,8 +785,8 @@ cmd_consolidate() {
     err "prompts/consolidate.md: no such file or directory"
   fi
 
-  batches=()
-  batch=
+  batches=() members=()
+  batch= member=
 
   while IFS=$'\x1f' read -r file session cwd started ended consolidated; do
     [[ -z $consolidated ]] || continue
@@ -796,10 +804,12 @@ cmd_consolidate() {
 
     if [[ -n $batch ]] && ((${#batch} + ${#entry} > CONSOLIDATE_BUDGET)); then
       batches+=("$batch")
-      batch=
+      members+=("$member")
+      batch= member=
     fi
 
     batch+=$entry
+    member+=$session$'\x1f'$ended$'\n'
   done < <(conversation_list)
 
   if [[ -z $batch ]]; then
@@ -808,6 +818,7 @@ cmd_consolidate() {
   fi
 
   batches+=("$batch")
+  members+=("$member")
 
   cd "$MEM_ROOT"
 
@@ -821,6 +832,14 @@ cmd_consolidate() {
         --allowedTools 'Bash(mem *)' Read Grep Glob 'Edit(knowledge/**)'; then
       detach sync
       err "consolidate: claude failed, rerun to continue"
+    fi
+
+    missed=$(consolidate_missed "${members[i]}")
+
+    if [[ -n $missed ]]; then
+      detach sync
+      printf '%s\n' "$missed" >&2
+      err "consolidate: batch $((i + 1)) left the conversations above unconsolidated"
     fi
   done
 
