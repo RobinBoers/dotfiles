@@ -1,8 +1,5 @@
 # Network
 
-SSH remotes, tailnet, and the servers this account reaches. Hosts
-are referenced by their SSH alias or Tailscale name throughout the dotfiles.
-
 ## SSH config
 
 Canonical config is `~/etc/ssh/config` (XDG). `~/.ssh/config` is a thin shim
@@ -117,7 +114,7 @@ static files. The `dupunk.to` cluster has three nodes:
 | `dec` | `dec.dupunk.to` | `100.86.248.63`  | `10.42.3.0/24`   | runner, builder  | Schiedam, NL     |
 
 The Clusterfile also lists `chrono` (`chrono.dupunkto.org`, `136.144.165.217`, `10.42.0.0/24`),
-the public ingress. It is not on the tailnet.
+the public ingress.
 
 Relevant repositories (remote `du:dupunkto/<name>`):
 
@@ -139,6 +136,15 @@ Because peers reach container IPs directly, `punctual` is created with
 `com.docker.network.bridge.gateway_mode_ipv4/ipv6=nat-unprotected`. Docker 28+ otherwise
 drops forwarded traffic to unpublished container ports (`trusted_host_interfaces` and
 `allow-direct-routing` only cover published ports). Outbound traffic is still masqueraded.
+
+### Ingress
+
+Chrono is the public ingress. It runs haproxy (`ingress.d/chrono`), which forwards TLS-encrypted traffic through to `router.<node>.dupunk.to`. It sends a PROXY v2 header.
+
+Chrono is on the tailnet as `tag:ingress` with `--shields-up` and `--accept-routes`, so
+the ACLs limit it to ingress traffic. Caddy accepts PROXY headers from chrono's tailnet IPs.
+
+October also has a second ingress path via `hoptober`, frps running on Bunny Magic Containers.
 
 ### dnz
 
@@ -226,3 +232,7 @@ Caveats:
 
 - Host-originated connections to tailnet IPs leave as delta, including dnz's
   queries to its peers. Fine because we do not use ACLs in the tailnet.
+
+## Known issues
+
+- November does not forward subnet traffic in the kernel, so on november connections to containers arrive from the gateway (`10.42.1.1`). Therefore november also accepts proxy headers from `10.42.0.0/16`.
