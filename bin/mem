@@ -7,7 +7,6 @@ shopt -s inherit_errexit
 source arg
 
 : "${MEM_ROOT:=${XDG_DATA_HOME:-$HOME/.local/share}/mem}"
-: "${MEM_DOCS:=${XDG_DATA_HOME:-$HOME/.local/share}/docs}"
 
 MEM_LOG=${XDG_STATE_HOME:-$HOME/.local/state}/mem/log
 MEM_LOCK=$MEM_ROOT/.git/mem.lock
@@ -111,6 +110,10 @@ fm_set() {
     { print }
   ' "$1" >"$tmp"
   mv "$tmp" "$1"
+}
+
+fm_body() {
+  awk 'n < 2 && /^---$/ { n++; next } n == 1 || (!body && /^$/) { next } { body = 1; print }' "$1"
 }
 
 # Repo helpers
@@ -415,75 +418,50 @@ knowledge_list() {
   (cd "$MEM_ROOT/knowledge" && find . -name '*.md' | sed 's|^\./||' | sort)
 }
 
+knowledge_scoped() {
+  while IFS= read -r p; do
+    read -ra dirs <<<"$(fm_get "$MEM_ROOT/knowledge/$p" scope)"
+
+    for dir in "${dirs[@]}"; do
+      if path_under "$1" "$dir"; then
+        printf '%s\n' "$p"
+        break
+      fi
+    done
+  done < <(knowledge_list)
+}
+
 # Context helpers
 
 context_header() {
   echo '# Memory'
   echo
-  echo "Long-term memory across sessions and machines, kept by \`mem\` in $(path_tilde "$MEM_ROOT")."
-  echo 'Docs are written by the user, knowledge is written by agents.'
-  echo 'Read what the index points to whenever a task touches it.'
+  echo 'This is your long-term memory, consisting of past conversations and knowledge learned from them.'
+  echo "It lives in $(path_tilde "$MEM_ROOT") and is managed with the \`mem\` CLI (see \`mem --help\`)."
   echo
-  echo '- `mem search <pattern>` searches past conversations and knowledge.'
-  echo "  The pattern is a case-insensitive extended regex, output stops at $SEARCH_LIMIT lines,"
-  echo '  and it exits 1 when nothing matches.'
-  echo '- `mem transcript show <id>` shows a past conversation, by session id or a prefix of it.'
-  echo '- `mem knowledge show <path>` shows a knowledge file.'
-  echo '- To remember something, edit or create a file under knowledge/ in the memory repo,'
-  echo '  with a `description:` in its frontmatter, then run'
-  echo '  `mem knowledge commit <path>... --from <session>`.'
-  echo '- Project files in knowledge/projects/ need a `cwd:` in their frontmatter,'
-  echo '  the project directory relative to home, to show up in its sessions.'
+  echo '- Knowledge files can be read with `mem knowledge show <path>`.'
+  echo '- Conversation transcripts can be read with `mem transcript show <id>`.'
+  echo '- Both can be searched with `mem search <pattern>`.'
+  echo
+  echo "Knowledge is consolidated from conversations nightly, with git commit trailers (\`Session: <id>\`) linking back to conversations."
+  echo "(To trace back a transcript from a knowledge file, use \`git -C $(path_tilde "$MEM_ROOT") <file>\`.)"
+  echo
+  echo "Read memory files relevant to the topic of the conversation. Prefer knowledge files over conversation transcripts. Use transcripts only when tracing back specific decisions, or when the user references them."
+  echo
+  echo "Facts in memory can be outdated, so verify facts before relying on them. The user's direct instructions always win over memory."
+  echo
+  echo "Do not edit memory on your own unless the user asks you to, or corrects a mistake. To remember something, edit or add a file in $(path_tilde "$MEM_ROOT/knowledge") with a \`description\` in the frontmatter, then run \`mem knowledge commit <path> --from ${1:-<session>}\`."
+  echo
 
-  if [[ -n $1 ]]; then
-    echo
-    echo "Current session: $1"
-  fi
 }
 
 context_index() {
-  if [[ -d $MEM_DOCS ]]; then
-    echo "## Docs ($(path_tilde "$MEM_DOCS"))"
-    echo
-
-    for f in "$MEM_DOCS"/*.md; do
-      [[ -f $f ]] || continue
-      printf -- '- %s: %s\n' "${f##*/}" "$(awk '/^# / { sub(/^# /, ""); print; exit }' "$f")"
-    done
-
-    echo
-  fi
-
-  echo "## Knowledge ($(path_tilde "$MEM_ROOT/knowledge"))"
+  echo '## Knowledge'
   echo
 
   while IFS= read -r p; do
     printf -- '- %s: %s\n' "$p" "$(fm_get "$MEM_ROOT/knowledge/$p" description)"
   done < <(knowledge_list)
-}
-
-context_project() {
-  match=
-
-  for f in "$MEM_ROOT"/knowledge/projects/*.md; do
-    [[ -f $f ]] || continue
-    dir=$(fm_get "$f" cwd)
-
-    if [[ -n $dir ]] && path_under "$1" "$dir"; then
-      match=$f
-      break
-    fi
-  done
-
-  if [[ -z $match && -f $MEM_ROOT/knowledge/projects/${1##*/}.md ]]; then
-    match=$MEM_ROOT/knowledge/projects/${1##*/}.md
-  fi
-
-  [[ -n $match ]] || return 0
-
-  echo "## Project (${match#"$MEM_ROOT"/})"
-  echo
-  awk 'n < 2 && /^---$/ { n++; next } n == 1 || (!body && /^$/) { next } { body = 1; print }' "$match"
 }
 
 # Reads all input instead of using head, so pipefail doesn't trip on SIGPIPE.
@@ -497,22 +475,41 @@ context_recent() {
 context_render() {
   out=$(context_header "$2")
 
-  for section in "$(context_index)" "$(context_project "$1")"; do
-    [[ -n $section ]] || continue
-    ((${#out} + ${#section} <= CONTEXT_BUDGET)) || continue
-    out+=$'\n\n'$section
-  done
+  index=$(context_index)
+
+  if ((${#out} + ${#index} <= CONTEXT_BUDGET)); then
+    out+=$'\n\n'$index
+  fi
+
+  heading="## Knowledge for $1"$'\n\n'
+
+  while IFS= read -r p; do
+    entry="### $p"$'\n\n'
+    entry+=$(fm_body "$MEM_ROOT/knowledge/$p")
+
+    ((${#out} + ${#heading} + ${#entry} <= CONTEXT_BUDGET)) || continue
+
+    out+=$'\n\n'$heading$entry
+    heading=
+  done < <(knowledge_scoped "$1")
 
   heading="## Recent conversations in $1"$'\n\n'
 
   while IFS=$'\x1f' read -r file session cwd started ended consolidated; do
-    entry="### $started $(basename "$file" .md) ($session)"$'\n\n'
-    entry+=$(conversation_summary "$MEM_ROOT/$file")
+    name=$(basename "$file" .md)
+    gist=$(conversation_summary "$MEM_ROOT/$file" | tr '\n' ' ' | awk '{ if (match($0, /\. [A-Z`]/)) $0 = substr($0, 1, RSTART); sub(/ +$/, ""); print }')
+    entry="- ${started%%T*} ${name#????-??-??-} (${session:0:8}): $gist"
 
     ((${#out} + ${#heading} + ${#entry} <= CONTEXT_BUDGET)) || break
 
-    out+=$'\n\n'$heading$entry
-    heading=
+    if [[ -n $heading ]]; then
+      out+=$'\n\n'$heading
+      heading=
+    else
+      out+=$'\n'
+    fi
+
+    out+=$entry
   done < <(context_recent "$1")
 
   printf '%s\n' "$out"
