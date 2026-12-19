@@ -1,0 +1,913 @@
+#!/usr/bin/env bash
+# Memory system for Claude Code.
+
+set -euo pipefail
+shopt -s inherit_errexit
+
+source arg
+
+: "${MEM_ROOT:=${XDG_DATA_HOME:-$HOME/.local/share}/mem}"
+: "${MEM_DOCS:=${XDG_DATA_HOME:-$HOME/.local/share}/docs}"
+
+MEM_LOG=${XDG_STATE_HOME:-$HOME/.local/state}/mem/log
+MEM_LOCK=$MEM_ROOT/.git/mem.lock
+
+: "${MEM_IGNORE:=}"
+
+usage() {
+  echo "Usage: $(basename "$0") <subcommand> [opts]"
+  echo
+  echo "Memory system for Claude Code."
+  echo
+  echo "REPOSITORY"
+  echo "  init                           Initialize the memory repository."
+  echo "  sync                           Synchronize the memory repository."
+  echo
+  echo "TRANSCRIPTS"
+  echo "  transcript ls                  List conversations."
+  echo "  transcript show <id>           Show a conversation."
+  echo "  transcript import <path>...    Import jsonl transcripts."
+  echo
+  echo "KNOWLEDGE"
+  echo "  knowledge ls                   List knowledge files."
+  echo "  knowledge show <path>          Show a knowledge file."
+  echo "  knowledge commit [path]...     Commit edited knowledge files."
+  echo
+  echo "MEMORY"
+  echo "  context                        Print the context for a new session."
+  echo "  search <pattern>               Search conversations and knowledge."
+  echo "  consolidate                    Consolidate unconsolidated conversations into knowledge."
+  echo
+  echo "INTEGRATION"
+  echo "  hook <agent>                   Handle agent harness hooks."
+  echo "  completions <shell>            Inject shell completions."
+  echo
+  echo "GENERAL OPTIONS"
+  echo "  -c, --cwd <dir>                Scope to a working directory."
+  echo
+  echo "TRANSCRIPT OPTIONS"
+  echo "      --since <date>             Only conversations started on or after <date>."
+  echo "      --unconsolidated           Only conversations not yet consolidated."
+  echo
+  echo "SEARCH OPTIONS"
+  echo "  -k, --only-knowledge           Search knowledge only."
+  echo "  -t, --only-transcripts         Search conversations only."
+  echo
+  echo "COMMIT OPTIONS"
+  echo "      --from <session>           Session the knowledge came from. Repeatable."
+  echo "  -m, --message <message>        Commit message."
+  echo
+  exit 0
+}
+
+CONTEXT_BUDGET=16384 # ~4k tokens.
+CONTEXT_RECENT=5
+SEARCH_LIMIT=200
+
+# Output helpers
+
+step() { printf '%s\n' "$*" >&2; }
+
+# Path helpers
+
+path_tilde() {
+  if [[ $1 == "$HOME" ]]; then
+    echo '~'
+  elif [[ $1 == "$HOME"/* ]]; then
+    printf '~%s\n' "${1#"$HOME"}"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+path_resolve() {
+  if [[ $1 == '~' || $1 == '~/'* ]]; then
+    printf '%s\n' "$1"
+  elif [[ -d $1 ]]; then
+    path_tilde "$(cd "$1" && pwd)"
+  else
+    path_tilde "$1"
+  fi
+}
+
+path_under() {
+  [[ $1 == "$2" || $1 == "$2"/* ]]
+}
+
+# Frontmatter helpers
+
+fm_get() {
+  awk -v k="$2" '
+    /^---$/ { if (++n == 2) exit; next }
+    n == 1 && index($0, k ": ") == 1 { print substr($0, length(k) + 3); exit }
+  ' "$1"
+}
+
+fm_set() {
+  tmp=$(mktemp "$1.XXXXXX")
+  awk -v k="$2" -v val="$3" '
+    /^---$/ && n < 2 { if (++n == 2 && !done) print k ": " val; print; next }
+    n == 1 && index($0, k ": ") == 1 { print k ": " val; done = 1; next }
+    { print }
+  ' "$1" >"$tmp"
+  mv "$tmp" "$1"
+}
+
+# Repo helpers
+
+repo_require() {
+  if [[ ! -d $MEM_ROOT/.git ]]; then
+    err "no such repo: $(path_tilde "$MEM_ROOT"), run 'mem init'"
+  fi
+}
+
+repo_git() { git -C "$MEM_ROOT" "$@"; }
+
+# Lock helpers
+
+lock() {
+  n=0
+
+  until swallow mkdir "$MEM_LOCK"; do
+    n=$((n + 1))
+
+    if ((n >= 120)); then
+      err "$MEM_LOCK is held, remove it if stale"
+    fi
+
+    sleep 1
+  done
+
+  trap 'try rmdir "$MEM_LOCK"' EXIT
+}
+
+unlock() {
+  rmdir "$MEM_LOCK"
+  trap - EXIT
+}
+
+# Process control helpers
+
+detach() {
+  mkdir -p "${MEM_LOG%/*}"
+  nohup "$0" "$@" >>"$MEM_LOG" 2>&1 </dev/null &
+}
+
+# Conversation helpers
+
+CONVERSATION_INDEX='
+  function emit() {
+    if (file != "") print file "\037" v["session"] "\037" v["cwd"] "\037" v["started"] "\037" v["ended"] "\037" v["consolidated"]
+  }
+  FNR == 1 { emit(); file = FILENAME; n = 0; split("", v) }
+  /^---$/ { if (++n == 2) nextfile; next }
+  n == 1 { k = $0; sub(/:.*/, "", k); val = $0; sub(/^[^:]*: */, "", val); v[k] = val }
+  END { emit() }
+'
+
+conversation_list() {
+  files=("$MEM_ROOT"/conversations/*.md)
+  [[ -e ${files[0]} ]] || return 0
+  (cd "$MEM_ROOT" && awk "$CONVERSATION_INDEX" conversations/*.md)
+}
+
+conversation_find() {
+  conversation_list | awk -F $'\x1f' -v id="$1" '
+    index($2, id) == 1 || $1 == id || $1 == "conversations/" id ".md" { print $1 }
+  '
+}
+
+conversation_resolve() {
+  hits=$(conversation_find "$1")
+  if [[ -z $hits ]]; then
+    err "no such conversation: $1"
+  fi
+
+  if [[ $hits == *$'\n'* ]]; then
+    err "ambiguous conversation '$1'"
+  fi
+
+  printf '%s\n' "$hits"
+}
+
+conversation_summary() {
+  awk '
+    n < 2 { if (/^---$/) n++; next }
+    /^>/ { sub(/^> ?/, ""); print; found = 1; next }
+    found || /./ { exit }
+  ' "$1"
+}
+
+conversation_new() {
+  slug=
+  [[ -z $2 ]] || slug=$(sluggify "$2" | cut -c 1-60)
+  base=conversations/${1%%T*}-${slug:-session}
+  file=$base.md
+  n=1
+
+  while [[ -e $MEM_ROOT/$file ]]; do
+    n=$((n + 1))
+    file=$base-$n.md
+  done
+
+  printf '%s\n' "$file"
+}
+
+# Transcript helpers
+
+TRANSCRIPT_LIB='
+  def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+  def clip($n): if length > $n then .[0:$n] + "..." else . end;
+  def tilde: split($home) | join("~");
+  def stamp: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | strflocaltime("%Y-%m-%dT%H:%M");
+
+  def text_of:
+    if type == "string" then .
+    elif type == "array" then map(select(.type == "text") | .text) | join("\n\n")
+    else "" end
+    | gsub("<system-reminder>[\\s\\S]*?</system-reminder>"; "")
+    | trim;
+
+  def slash:
+    ((capture("<command-name>(?<v>[^<]*)</command-name>") | .v) // "") as $name
+    | ((capture("<command-args>(?<v>[\\s\\S]*?)</command-args>") | .v) // "") as $args
+    | "\($name) \($args)" | trim;
+
+  def tool:
+    .name as $name
+    | (.input // {}) as $i
+    | ([$i.command, $i.file_path, $i.notebook_path, $i.path, $i.pattern, $i.url, $i.query, $i.skill, $i.description, $i.prompt]
+      | map(select(type == "string")) | .[0]) // ""
+    | tilde | gsub("\\s+"; " ") | trim | clip(160) as $arg
+    | "> \($name)" + (if $arg == "" then "" else ": \($arg)" end);
+
+  def events:
+    select(((.isSidechain // false) or (.isMeta // false) or (.isCompactSummary // false)) | not)
+    | if .type == "user" then
+        (.message.content | text_of) as $t
+        | if $t == "" then empty
+          elif ($t | startswith("<command-name>") or startswith("<command-message>")) then {role: "user", text: ($t | slash)}
+          elif ($t | startswith("<bash-input>")) then {role: "user", text: ("! " + ($t | capture("<bash-input>(?<v>[\\s\\S]*?)</bash-input>").v | trim))}
+          elif ($t | test("^<|^\\[Request interrupted")) then empty
+          else {role: "user", text: $t} end
+      elif .type == "assistant" then
+        .message.content | if type == "array" then .[] else empty end
+        | if .type == "text" then (.text | trim) as $t | if $t == "" then empty else {role: "assistant", text: $t} end
+          elif .type == "tool_use" then {role: "assistant", text: tool, tool: true}
+          else empty end
+      else empty end;
+'
+
+TRANSCRIPT_META='
+  [inputs | fromjson?] as $r
+  | [$r[] | select(.type == "user" or .type == "assistant") | select((.isSidechain // false) | not) | .timestamp | select(.)] as $ts
+  | [
+    ([$r[] | .sessionId | select(.)] | .[0]),
+    ([$r[] | .cwd | select(.)] | .[0]),
+    ([$r[] | select(.type == "custom-title") | .customTitle] | last),
+    ([$r[] | select(.type == "ai-title") | .aiTitle] | last),
+    ($ts | .[0] | if . then stamp else null end),
+    ($ts | last | if . then stamp else null end),
+    ([$r[] | events | select(.role == "assistant")] | length)
+  ]
+  | map(. // "" | tostring | gsub("[\u001f\n]"; " "))
+  | join("\u001f")
+'
+
+TRANSCRIPT_CONDENSE='
+  reduce ([inputs | fromjson? | events][]) as $e ({out: "", role: null, tool: false};
+    .out += (
+      if $e.role != .role then (if .role then "\n\n" else "" end) + "## \($e.role)\n\n"
+      elif .tool and ($e.tool // false) then "\n"
+      else "\n\n" end
+    ) + $e.text
+    | .role = $e.role
+    | .tool = ($e.tool // false))
+  | .out
+'
+
+transcript_summarize() {
+  if [[ ! -f $MEM_ROOT/prompts/summarize.md ]]; then
+    err "prompts/summarize.md: no such file or directory"
+  fi
+
+  response=$(
+    printf '%s\n\n<transcript>\n%s\n</transcript>\n' "$(<"$MEM_ROOT/prompts/summarize.md")" "$1" |
+      MEM_NESTED=1 claude -p --model haiku --no-session-persistence --tools '' --output-format json
+  )
+
+  if [[ $(jq -r .is_error <<<"$response") == true ]]; then
+    err "summarize: $(jq -r .result <<<"$response")"
+  fi
+
+  mkdir -p "${MEM_LOG%/*}"
+  jq -r --arg session "$2" --arg now "$(date +%Y-%m-%dT%H:%M:%S)" '
+    "\($now) usage summarize \($session)"
+    + " input=\(.usage.input_tokens // 0) output=\(.usage.output_tokens // 0)"
+    + " cache_read=\(.usage.cache_read_input_tokens // 0) cache_write=\(.usage.cache_creation_input_tokens // 0)"
+  ' <<<"$response" >>"$MEM_LOG"
+
+  jq -r .result <<<"$response"
+}
+
+transcript_import() {
+  IFS=$'\x1f' read -r session cwd name title started ended replies \
+    < <(jq -nRr --arg home "$HOME" "$TRANSCRIPT_LIB$TRANSCRIPT_META" <"$1")
+
+  if [[ -z $session ]]; then
+    warn "$1: no session id, skipped"
+    return 0
+  fi
+
+  # Tools mark their sessions with claude --name, MEM_IGNORE lists the names to skip.
+  if [[ -n $name && :$MEM_IGNORE: == *:"$name":* ]]; then
+    return 0
+  fi
+
+  if ((replies == 0)); then
+    return 0
+  fi
+
+  file=$(conversation_find "$session")
+
+  if [[ -n $file && ! $ended > $(fm_get "$MEM_ROOT/$file" ended) ]]; then
+    return 0
+  fi
+
+  step "Importing $session"
+
+  condensed=$(jq -nRr --arg home "$HOME" "$TRANSCRIPT_LIB$TRANSCRIPT_CONDENSE" <"$1")
+  summary=$(transcript_summarize "$condensed" "$session")
+
+  if [[ -z $summary ]]; then
+    err "$session: empty summary"
+  fi
+
+  lock
+
+  [[ -n $file ]] || file=$(conversation_new "$started" "${name:-$title}")
+  raw=raw/$session.jsonl
+
+  mkdir -p "$MEM_ROOT/conversations" "$MEM_ROOT/raw"
+
+  cat >"$MEM_ROOT/$file" <<-EOF
+	---
+	session: $session
+	cwd: $(path_tilde "$cwd")
+	started: $started
+	ended: $ended
+	raw: $raw
+	---
+
+	$(sed 's/^/> /; s/ $//' <<<"$summary")
+
+	$condensed
+	EOF
+
+  # Annexed files are read-only symlinks, replace rather than overwrite.
+  rm -f "$MEM_ROOT/$raw"
+  cp "$1" "$MEM_ROOT/$raw"
+
+  repo_git annex add --quiet "$raw"
+  repo_git add "$file"
+
+  if ! repo_git diff --cached --quiet -- "$file" "$raw"; then
+    repo_git commit --quiet -m "Import $(basename "$file" .md)" -- "$file" "$raw"
+  fi
+
+  unlock
+}
+
+# Knowledge helpers
+
+knowledge_path() {
+  p=${1#"$MEM_ROOT"/}
+  p=${p#knowledge/}
+
+  if [[ -z $p ]]; then
+    err "knowledge/: no such file or directory"
+  fi
+
+  if [[ $p == /* || $p == ../* || $p == */../* ]]; then
+    err "'$1' is outside knowledge/"
+  fi
+
+  p=knowledge/$p
+
+  if [[ ! -e $MEM_ROOT/$p && -e $MEM_ROOT/$p.md ]]; then
+    p=$p.md
+  fi
+
+  printf '%s\n' "$p"
+}
+
+knowledge_resolve() {
+  p=$(knowledge_path "$1")
+  if [[ ! -f $MEM_ROOT/$p ]]; then
+    err "no such knowledge file: $1"
+  fi
+
+  printf '%s\n' "$p"
+}
+
+knowledge_list() {
+  [[ -d $MEM_ROOT/knowledge ]] || return 0
+  (cd "$MEM_ROOT/knowledge" && find . -name '*.md' | sed 's|^\./||' | sort)
+}
+
+# Context helpers
+
+context_header() {
+  echo '# Memory'
+  echo
+  echo "Long-term memory across sessions and machines, kept by \`mem\` in $(path_tilde "$MEM_ROOT")."
+  echo 'Docs are written by the user, knowledge is written by agents.'
+  echo 'Read what the index points to whenever a task touches it.'
+  echo
+  echo '- `mem search <pattern>` searches past conversations and knowledge.'
+  echo "  The pattern is a case-insensitive extended regex, output stops at $SEARCH_LIMIT lines,"
+  echo '  and it exits 1 when nothing matches.'
+  echo '- `mem transcript show <id>` shows a past conversation, by session id or a prefix of it.'
+  echo '- `mem knowledge show <path>` shows a knowledge file.'
+  echo '- To remember something, edit or create a file under knowledge/ in the memory repo,'
+  echo '  with a `description:` in its frontmatter, then run'
+  echo '  `mem knowledge commit <path>... --from <session>`.'
+  echo '- Project files in knowledge/projects/ need a `cwd:` in their frontmatter,'
+  echo '  the project directory relative to home, to show up in its sessions.'
+
+  if [[ -n $1 ]]; then
+    echo
+    echo "Current session: $1"
+  fi
+}
+
+context_index() {
+  if [[ -d $MEM_DOCS ]]; then
+    echo "## Docs ($(path_tilde "$MEM_DOCS"))"
+    echo
+
+    for f in "$MEM_DOCS"/*.md; do
+      [[ -f $f ]] || continue
+      printf -- '- %s: %s\n' "${f##*/}" "$(awk '/^# / { sub(/^# /, ""); print; exit }' "$f")"
+    done
+
+    echo
+  fi
+
+  echo "## Knowledge ($(path_tilde "$MEM_ROOT/knowledge"))"
+  echo
+
+  while IFS= read -r p; do
+    printf -- '- %s: %s\n' "$p" "$(fm_get "$MEM_ROOT/knowledge/$p" description)"
+  done < <(knowledge_list)
+}
+
+context_project() {
+  match=
+
+  for f in "$MEM_ROOT"/knowledge/projects/*.md; do
+    [[ -f $f ]] || continue
+    dir=$(fm_get "$f" cwd)
+
+    if [[ -n $dir ]] && path_under "$1" "$dir"; then
+      match=$f
+      break
+    fi
+  done
+
+  if [[ -z $match && -f $MEM_ROOT/knowledge/projects/${1##*/}.md ]]; then
+    match=$MEM_ROOT/knowledge/projects/${1##*/}.md
+  fi
+
+  [[ -n $match ]] || return 0
+
+  echo "## Project (${match#"$MEM_ROOT"/})"
+  echo
+  awk 'n < 2 && /^---$/ { n++; next } n == 1 || (!body && /^$/) { next } { body = 1; print }' "$match"
+}
+
+# Reads all input instead of using head, so pipefail doesn't trip on SIGPIPE.
+context_recent() {
+  conversation_list |
+    awk -F $'\x1f' -v cwd="$1" '$3 == cwd || index($3, cwd "/") == 1' |
+    sort -t $'\x1f' -k 4,4r |
+    awk -v n="$CONTEXT_RECENT" 'NR <= n'
+}
+
+context_render() {
+  out=$(context_header "$2")
+
+  for section in "$(context_index)" "$(context_project "$1")"; do
+    [[ -n $section ]] || continue
+    ((${#out} + ${#section} <= CONTEXT_BUDGET)) || continue
+    out+=$'\n\n'$section
+  done
+
+  heading="## Recent conversations in $1"$'\n\n'
+
+  while IFS=$'\x1f' read -r file session cwd started ended consolidated; do
+    entry="### $started $(basename "$file" .md) ($session)"$'\n\n'
+    entry+=$(conversation_summary "$MEM_ROOT/$file")
+
+    ((${#out} + ${#heading} + ${#entry} <= CONTEXT_BUDGET)) || break
+
+    out+=$'\n\n'$heading$entry
+    heading=
+  done < <(context_recent "$1")
+
+  printf '%s\n' "$out"
+}
+
+# Subcommands
+
+cmd_init() {
+  required git-annex
+
+  if [[ -e $MEM_ROOT && -n $(ls -A "$MEM_ROOT") ]]; then
+    err "$(path_tilde "$MEM_ROOT") already exists"
+  fi
+
+  mkdir -p "$MEM_ROOT/conversations" "$MEM_ROOT/knowledge" "$MEM_ROOT/prompts" "$MEM_ROOT/raw"
+
+  git init --quiet "$MEM_ROOT"
+  repo_git annex init --quiet "$(hostname)"
+
+  cat >"$MEM_ROOT/.gitattributes" <<-'EOF'
+	* annex.largefiles=nothing
+	raw/* annex.largefiles=anything
+	EOF
+
+  repo_git add .gitattributes
+  repo_git commit --quiet -m 'Initialize mem'
+
+  step "Created $(path_tilde "$MEM_ROOT")."
+  step "Please add prompts/{summarize,consolidate}.md"
+}
+
+cmd_transcript_ls() {
+  arg --define cwd --short c --default ''
+  arg --define since --default ''
+  arg --define unconsolidated --flag
+  arg --parse "$@"
+
+  repo_require
+
+  [[ -z $cwd ]] || cwd=$(path_resolve "$cwd")
+
+  conversation_list | awk -F $'\x1f' -v cwd="$cwd" -v since="$since" -v unconsolidated="$unconsolidated" '
+    cwd != "" && $3 != cwd && index($3, cwd "/") != 1 { next }
+    since != "" && $4 "" < since "" { next }
+    unconsolidated == 1 && $6 != "" { next }
+    {
+      name = $1
+      sub(/^conversations\//, "", name)
+      sub(/\.md$/, "", name)
+      printf "%s  %s  %-32s  %s\n", substr($2, 1, 8), $4, $3, name
+    }
+  '
+}
+
+cmd_transcript_show() {
+  if (($# != 1)); then
+    err "show: expected one conversation"
+  fi
+
+  repo_require
+  file=$(conversation_resolve "$1")
+  cat "$MEM_ROOT/$file"
+}
+
+cmd_transcript_import() {
+  if (($# == 0)); then
+    err "import: missing path"
+  fi
+
+  required claude
+  required git-annex
+  repo_require
+
+  if [[ ! -f $MEM_ROOT/prompts/summarize.md ]]; then
+    err "prompts/summarize.md: no such file or directory"
+  fi
+
+  failed=0
+
+  while IFS= read -r f; do
+    # Run in a subshell so one broken transcript doesn't abort the batch.
+    set +e
+    (set -e; transcript_import "$f") </dev/null
+    (($? == 0)) || failed=$((failed + 1))
+    set -e
+  done < <(find "$@" -name '*.jsonl' ! -path '*/subagents/*' | sort)
+
+  detach sync
+
+  if ((failed > 0)); then
+    err "import: $failed transcripts failed"
+  fi
+}
+
+cmd_knowledge_ls() {
+  repo_require
+
+  while IFS= read -r p; do
+    printf '%-32s  %s\n' "$p" "$(fm_get "$MEM_ROOT/knowledge/$p" description)"
+  done < <(knowledge_list)
+}
+
+cmd_knowledge_show() {
+  if (($# != 1)); then
+    err "show: expected one path"
+  fi
+
+  repo_require
+  file=$(knowledge_resolve "$1")
+  cat "$MEM_ROOT/$file"
+}
+
+# TODO(robin): not parsed with arg, because --from is repeatable.
+cmd_knowledge_commit() {
+  repo_require
+
+  paths=()
+  sessions=()
+  message=
+
+  while (($# > 0)); do
+    case $1 in
+      --from=*) sessions+=("${1#*=}") ;;
+      --from)
+        if (($# < 2)); then
+          err "commit: --from requires a session"
+        fi
+
+        shift
+        sessions+=("$1")
+        ;;
+      --message=*) message=${1#*=} ;;
+      -m|--message)
+        if (($# < 2)); then
+          err "commit: $1 requires a message"
+        fi
+
+        shift
+        message=$1
+        ;;
+      -*) err "commit: unknown option '$1'" ;;
+      *) paths+=("$(knowledge_path "$1")") ;;
+    esac
+    shift
+  done
+
+  if ((${#paths[@]} + ${#sessions[@]} == 0)); then
+    err "commit: missing path or --from"
+  fi
+
+  for p in "${paths[@]}"; do
+    [[ -f $MEM_ROOT/$p ]] || continue
+    if [[ -z $(fm_get "$MEM_ROOT/$p" description) ]]; then
+      err "commit: $p has no description in its frontmatter"
+    fi
+  done
+
+  if [[ -z $message ]]; then
+    if ((${#paths[@]} > 0)); then
+      message="Update ${paths[*]}"
+    else
+      message=Consolidate
+    fi
+  fi
+
+  lock
+
+  args=(commit --quiet -m "$message")
+  staged=("${paths[@]}")
+
+  for s in "${sessions[@]}"; do
+    # Sessions that are not imported yet still get a trailer, e.g. the current one.
+    hits=$(conversation_find "$s")
+
+    if [[ $hits == *$'\n'* ]]; then
+      err "commit: ambiguous session '$s'"
+    elif [[ -n $hits ]]; then
+      s=$(fm_get "$MEM_ROOT/$hits" session)
+      fm_set "$MEM_ROOT/$hits" consolidated "$(date +%Y-%m-%d)"
+      staged+=("$hits")
+    fi
+
+    args+=(--trailer "Session: $s")
+  done
+
+  if ((${#staged[@]} == 0)); then
+    err "commit: nothing to commit"
+  fi
+
+  repo_git add -A -- "${staged[@]}"
+
+  if repo_git diff --cached --quiet -- "${staged[@]}"; then
+    unlock
+    warn "commit: nothing to commit"
+    return 0
+  fi
+
+  repo_git "${args[@]}" -- "${staged[@]}"
+
+  unlock
+  detach sync
+}
+
+cmd_context() {
+  arg --define cwd --short c --default ''
+  arg --parse "$@"
+
+  repo_require
+  context_render "$(path_resolve "${cwd:-$PWD}")" ''
+}
+
+cmd_search() {
+  arg --define cwd --short c --default ''
+  arg --define only-knowledge --short k --flag
+  arg --define only-transcripts --short t --flag
+  arg --parse "$@"
+
+  if ((argc != 1)); then
+    err "search: expected one pattern"
+  fi
+
+  repo_require
+
+  pattern=${argv[0]}
+
+  [[ -z $cwd ]] || cwd=$(path_resolve "$cwd")
+
+  targets=()
+
+  if [[ $only_transcripts == 0 ]]; then
+    mapfile -t -O "${#targets[@]}" targets < <(knowledge_list | sed 's|^|knowledge/|')
+  fi
+
+  if [[ $only_knowledge == 0 ]]; then
+    mapfile -t -O "${#targets[@]}" targets < <(
+      conversation_list | awk -F $'\x1f' -v cwd="$cwd" 'cwd == "" || $3 == cwd || index($3, cwd "/") == 1 { print $1 }'
+    )
+  fi
+
+  # Without targets grep would read stdin.
+  if ((${#targets[@]} == 0)); then
+    return 1
+  fi
+
+  cd "$MEM_ROOT"
+  grep -HniE -e "$pattern" -- "${targets[@]}" | awk -v n="$SEARCH_LIMIT" 'NR <= n'
+}
+
+cmd_consolidate() {
+  required claude
+  repo_require
+
+  if [[ ! -f $MEM_ROOT/prompts/consolidate.md ]]; then
+    err "prompts/consolidate.md: no such file or directory"
+  fi
+
+  pending=$(cmd_transcript_ls --unconsolidated)
+
+  if [[ -z $pending ]]; then
+    step "Nothing to consolidate."
+    return 0
+  fi
+
+  cd "$MEM_ROOT"
+
+  printf '%s\n\n<conversations>\n%s\n</conversations>\n' "$(<prompts/consolidate.md)" "$pending" |
+    MEM_NESTED=1 claude -p --model sonnet --no-session-persistence \
+    --permission-mode dontAsk \
+    --allowedTools 'Bash(mem *)' Read Grep Glob 'Edit(knowledge/**)' 'Write(knowledge/**)'
+}
+
+cmd_sync() {
+  required git-annex
+  repo_require
+
+  if [[ -z $(repo_git remote) ]]; then
+    err "sync: no remotes"
+  fi
+
+  lock
+  repo_git annex sync --content --quiet --message "Sync from $(hostname)"
+  unlock
+}
+
+cmd_hook() {
+  if [[ ${1:-} != claude ]]; then
+    err "hook: unknown agent '${1:-}'"
+  fi
+
+  # Hooks fire inside mem's own claude runs too.
+  [[ -z ${MEM_NESTED:-} ]] || return 0
+  [[ -d $MEM_ROOT/.git ]] || return 0
+
+  IFS=$'\x1f' read -r event session cwd transcript \
+    < <(jq -r '[.hook_event_name, .session_id, .cwd, .transcript_path] | map(. // "") | join("\u001f")')
+
+  case $event in
+    SessionStart)
+      detach sync
+      context_render "$(path_tilde "$cwd")" "$session"
+      ;;
+
+    SessionEnd)
+      detach transcript import "$transcript"
+      ;;
+  esac
+}
+
+# Completion
+
+cmd_complete() {
+  (($# == 0)) || shift
+  words=()
+
+  while (($# > 1)); do
+    [[ $1 == -* ]] || words+=("$1")
+    shift
+  done
+
+  cur=${1:-}
+
+  case ${#words[@]}:${words[0]:-}:${words[1]:-} in
+    0::) printf '%s\n' init transcript knowledge context search sync consolidate hook completions ;;
+    1:transcript:) printf '%s\n' ls show import ;;
+    1:knowledge:) printf '%s\n' ls show commit ;;
+    1:hook:) echo claude ;;
+    1:completions:) printf '%s\n' bash zsh ;;
+    2:transcript:show)
+      for f in "$MEM_ROOT"/conversations/*.md; do
+        [[ -f $f ]] || continue
+        f=${f##*/}
+        printf '%s\n' "${f%.md}"
+      done
+      ;;
+    *:knowledge:show|*:knowledge:commit) knowledge_list ;;
+  esac | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
+}
+
+cmd_completions() {
+  case ${1:-} in
+    zsh)
+      cat <<-'EOF'
+	_mem() {
+	  compadd -- ${(f)"$(command mem complete "${(@)words[1,CURRENT]}" 2>/dev/null)"}
+	}
+	compdef _mem mem
+	EOF
+      ;;
+
+    bash)
+      cat <<-'EOF'
+	_mem() {
+	  mapfile -t COMPREPLY < <(command mem complete "${COMP_WORDS[@]:0:COMP_CWORD+1}" 2>/dev/null)
+	}
+	complete -F _mem mem
+	EOF
+      ;;
+
+    *) err "completions: unknown shell '${1:-}'" ;;
+  esac
+}
+
+case ${1:-} in
+  complete) shift; cmd_complete "$@"; exit ;;
+  completions) shift; cmd_completions "$@"; exit ;;
+esac
+
+required git
+required jq
+
+case ${1:-} in
+  ""|-h|--help) usage ;;
+  init) shift; cmd_init "$@" ;;
+  transcript)
+    shift
+    case ${1:-} in
+      ls|list) shift; cmd_transcript_ls "$@" ;;
+      show) shift; cmd_transcript_show "$@" ;;
+      import) shift; cmd_transcript_import "$@" ;;
+      *) err "transcript: unknown subcommand '${1:-}'" ;;
+    esac
+    ;;
+  knowledge)
+    shift
+    case ${1:-} in
+      ls|list) shift; cmd_knowledge_ls "$@" ;;
+      show) shift; cmd_knowledge_show "$@" ;;
+      commit) shift; cmd_knowledge_commit "$@" ;;
+      *) err "knowledge: unknown subcommand '${1:-}'" ;;
+    esac
+    ;;
+  context) shift; cmd_context "$@" ;;
+  search) shift; cmd_search "$@" ;;
+  consolidate) shift; cmd_consolidate "$@" ;;
+  sync) shift; cmd_sync "$@" ;;
+  hook) shift; cmd_hook "$@" ;;
+  *) err "unknown subcommand '$1'" ;;
+esac
