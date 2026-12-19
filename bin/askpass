@@ -3,20 +3,20 @@
 
 set -euo pipefail
 
-if echo "$1" | grep -q -e "Enter passphrase for"; then
-  if [[ "$1" =~ \'(.+)\' ]]; then
-    path="${BASH_REMATCH[1]}"
-  fi
+# ssh, ssh-keygen and ssh-add all quote the path differently.
+pattern="^Enter passphrase for (key )?[\"']?([^\"':]+)[\"']?: $"
 
-  if [ -n "${path:-}" ]; then
-    key="$(basename "$path" .${path##*.})"
-    sec "ssh/$key"
-  else
-    echo "askpass: key path could not be identified." >&2
-    printf '[ssh] %s\n' "$1" >&2
-    read -r CHOICE
-    echo "$CHOICE"
-  fi
-else
-  exit 1
+if [[ "$1" =~ $pattern ]]; then
+  key="${BASH_REMATCH[2]##*/}"
+  sec "ssh/${key%.*}" && exit
 fi
+
+# stdout is captured as the answer and stdin may carry data (e.g. git).
+printf '%s' "$1" > /dev/tty || err "no terminal to ask on: $1"
+
+case "$1" in
+  *yes/no*|*"'yes'"*) read -r answer < /dev/tty ;;
+  *) read -rs answer < /dev/tty; echo > /dev/tty ;;
+esac
+
+printf '%s\n' "$answer"
