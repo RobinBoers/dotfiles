@@ -899,7 +899,7 @@ cmd_sync() {
   fi
 
   lock
-  repo_git annex sync --content --quiet --message "Sync from $(hostname)"
+  repo_git annex sync --content --quiet --message "Sync from $(hostname)" >/dev/null
   unlock
 }
 
