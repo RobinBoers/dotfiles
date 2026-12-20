@@ -294,23 +294,29 @@ TRANSCRIPT_CONDENSE='
   | .out
 '
 
-transcript_summarize() {
-  if [[ ! -f $MEM_ROOT/prompts/summarize.md ]]; then
-    err "prompts/summarize.md: no such file or directory"
+transcript_summarize() { transcript_prompt summarizing transcript "$@"; }
+
+transcript_name() { transcript_prompt naming summary "$@"; }
+
+transcript_prompt() {
+  prompt=prompts/$1.md
+
+  if [[ ! -f $MEM_ROOT/$prompt ]]; then
+    err "$prompt: no such file or directory"
   fi
 
   response=$(
-    printf '%s\n\n<transcript>\n%s\n</transcript>\n' "$(<"$MEM_ROOT/prompts/summarize.md")" "$1" |
+    printf '%s\n\n<%s>\n%s\n</%s>\n' "$(<"$MEM_ROOT/$prompt")" "$2" "$3" "$2" |
       MEM_NESTED=1 claude -p --model haiku --no-session-persistence --tools '' --output-format json
   )
 
   if [[ $(jq -r .is_error <<<"$response") == true ]]; then
-    err "summarize: $(jq -r .result <<<"$response")"
+    err "$1: $(jq -r .result <<<"$response")"
   fi
 
   mkdir -p "${MEM_LOG%/*}"
-  jq -r --arg session "$2" --arg now "$(date +%Y-%m-%dT%H:%M:%S)" '
-    "\($now) usage summarize \($session)"
+  jq -r --arg task "$1" --arg session "$4" --arg now "$(date +%Y-%m-%dT%H:%M:%S)" '
+    "\($now) usage \($task) \($session)"
     + " input=\(.usage.input_tokens // 0) output=\(.usage.output_tokens // 0)"
     + " cache_read=\(.usage.cache_read_input_tokens // 0) cache_write=\(.usage.cache_creation_input_tokens // 0)"
   ' <<<"$response" >>"$MEM_LOG"
@@ -351,9 +357,15 @@ transcript_import() {
     err "$session: empty summary"
   fi
 
+  title=${name:-$title}
+
+  if [[ -z $file && -z $title ]]; then
+    title=$(transcript_name "$summary" "$session")
+  fi
+
   lock
 
-  [[ -n $file ]] || file=$(conversation_new "$started" "${name:-$title}")
+  [[ -n $file ]] || file=$(conversation_new "$started" "$title")
   raw=raw/$session.jsonl
 
   mkdir -p "$MEM_ROOT/conversations" "$MEM_ROOT/raw"
@@ -543,7 +555,7 @@ cmd_init() {
   repo_git commit --quiet -m 'Initialize mem'
 
   step "Created $(path_tilde "$MEM_ROOT")."
-  step "Please add prompts/{summarize,consolidate}.md"
+  step "Please add prompts/{summarizing,naming,consolidation}.md"
 }
 
 cmd_transcript_ls() {
@@ -588,8 +600,8 @@ cmd_transcript_import() {
   required git-annex
   repo_require
 
-  if [[ ! -f $MEM_ROOT/prompts/summarize.md ]]; then
-    err "prompts/summarize.md: no such file or directory"
+  if [[ ! -f $MEM_ROOT/prompts/summarizing.md ]]; then
+    err "prompts/summarizing.md: no such file or directory"
   fi
 
   failed=0
@@ -813,8 +825,8 @@ cmd_consolidate() {
 
   required claude
 
-  if [[ ! -f $MEM_ROOT/prompts/consolidate.md ]]; then
-    err "prompts/consolidate.md: no such file or directory"
+  if [[ ! -f $MEM_ROOT/prompts/consolidation.md ]]; then
+    err "prompts/consolidation.md: no such file or directory"
   fi
 
   batches=() members=()
@@ -857,7 +869,7 @@ cmd_consolidate() {
   for i in "${!batches[@]}"; do
     step "Consolidating batch $((i + 1))/${#batches[@]}"
 
-    if ! printf '%s\n\n%s' "$(<prompts/consolidate.md)" "${batches[i]}" |
+    if ! printf '%s\n\n%s' "$(<prompts/consolidation.md)" "${batches[i]}" |
       MEM_NESTED=1 claude -p --model sonnet --no-session-persistence \
         --setting-sources project,local \
         --permission-mode dontAsk \
