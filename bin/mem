@@ -726,6 +726,12 @@ cmd_knowledge_commit() {
 
   repo_git "${args[@]}" -- "${staged[@]}"
 
+  marked=$((${#staged[@]} - ${#paths[@]}))
+  changes=("${paths[@]#knowledge/}")
+  ((marked == 0)) || changes+=("$marked conversations marked")
+  printf -v summary '%s, ' "${changes[@]}"
+  step "Committed $(repo_git rev-parse --short HEAD): ${summary%, }"
+
   unlock
 
   # A consolidation run syncs once, when it's done.
