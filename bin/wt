@@ -100,7 +100,12 @@ resolve_worktree() {
 
 	WT_BRANCH_NAME_REMOTE=$branch # may contain slashes
 	WT_BRANCH_NAME=$(sluggify "$branch") # only contains dashes
-	WT_BRANCH_PATH=$(worktree_path "$WT_BRANCH_NAME")
+	WT_BRANCH_PATH=$(worktree_path_for_branch "$WT_BRANCH_NAME")
+
+	# Never resolve to the primary checkout, `wt rm` would trash the repo.
+	if [ -z "$WT_BRANCH_PATH" ] || [ "$WT_BRANCH_PATH" = "$(primary_path)" ]; then
+		WT_BRANCH_PATH=$(worktree_path "$WT_BRANCH_NAME")
+	fi
 }
 
 cmd_checkout() {
@@ -368,6 +373,7 @@ do_prune_repo() {
 		WT_BRANCH_PATH=$(worktree_path_for_branch "$WT_BRANCH_NAME")
 
 		[ -n "$WT_BRANCH_PATH" ] || continue
+		[ "$WT_BRANCH_PATH" != "$(primary_path)" ] || continue
 
 		if [ "$dry_run" -eq 1 ]; then
 			printf 'would prune: %s\n  %s\n' "$WT_BRANCH_NAME" "$WT_BRANCH_PATH"
@@ -521,6 +527,10 @@ trash_worktree() {
 	esac
 
 	git_p worktree prune --expire now
+}
+
+primary_path() {
+	git_p worktree list --porcelain | sed -n '1s/^worktree //p'
 }
 
 worktree_path() {
