@@ -12,6 +12,7 @@ MEM_LOG=${XDG_STATE_HOME:-$HOME/.local/state}/mem/log
 MEM_LOCK=$MEM_ROOT/.git/mem.lock
 
 : "${MEM_IGNORE:=}"
+: "${MEM_TAGS:=}"
 
 usage() {
   echo "Usage: $(basename "$0") <subcommand> [opts]"
@@ -51,6 +52,7 @@ usage() {
   echo "SEARCH OPTIONS"
   echo "  -k, --only-knowledge           Search knowledge only."
   echo "  -t, --only-transcripts         Search conversations only."
+  echo "      --tag <tag>[,<tag>]...     Only conversations with any of these tags."
   echo
   echo "CONSOLIDATE OPTIONS"
   echo "      --summaries                Read summaries instead of full transcripts."
@@ -165,7 +167,7 @@ detach() {
 
 CONVERSATION_INDEX='
   function emit() {
-    if (file != "") print file "\037" v["session"] "\037" v["cwd"] "\037" v["started"] "\037" v["ended"] "\037" v["consolidated"]
+    if (file != "") print file "\037" v["session"] "\037" v["cwd"] "\037" v["started"] "\037" v["ended"] "\037" v["consolidated"] "\037" v["tags"]
   }
   FNR == 1 { emit(); file = FILENAME; n = 0; split("", v) }
   /^---$/ { if (++n == 2) nextfile; next }
@@ -183,6 +185,10 @@ conversation_find() {
   conversation_list | awk -F $'\x1f' -v id="$1" '
     index($2, id) == 1 || $1 == id || $1 == "conversations/" id ".md" { print $1 }
   '
+}
+
+conversation_tags() {
+  conversation_list | awk -F $'\x1f' '{ n = split($7, t, " "); for (i = 1; i <= n; i++) print t[i] }' | sort -u
 }
 
 conversation_resolve() {
@@ -276,7 +282,8 @@ TRANSCRIPT_META='
     ([$r[] | select(.type == "ai-title") | .aiTitle] | last),
     ($ts | .[0] | if . then stamp else null end),
     ($ts | last | if . then stamp else null end),
-    ([$r[] | events | select(.role == "assistant")] | length)
+    ([$r[] | events | select(.role == "assistant")] | length),
+    ([$r[] | .attachment? | select(.hookEvent? == "SessionStart") | .stdout // "" | capture("^# Memory\n\nTags: (?<v>[^\n]+)") | .v | splits(" +")] | unique | join(" "))
   ]
   | map(. // "" | tostring | gsub("[\u001f\n]"; " "))
   | join("\u001f")
@@ -325,7 +332,7 @@ transcript_prompt() {
 }
 
 transcript_import() {
-  IFS=$'\x1f' read -r session cwd name title started ended replies \
+  IFS=$'\x1f' read -r session cwd name title started ended replies tags \
     < <(jq -nRr --arg home "$HOME" "$TRANSCRIPT_LIB$TRANSCRIPT_META" <"$1")
 
   if [[ -z $session ]]; then
@@ -383,6 +390,8 @@ transcript_import() {
 
 	$condensed
 	EOF
+
+  [[ -z $tags ]] || fm_set "$MEM_ROOT/$file" tags "$tags"
 
   # Annexed files are read-only symlinks, replace rather than overwrite.
   rm -f "$MEM_ROOT/$raw"
@@ -453,12 +462,23 @@ knowledge_scoped() {
 context_header() {
   echo '# Memory'
   echo
+
+  # Claude Code stores this output in the transcript, where import finds the tags again.
+  if [[ -n $MEM_TAGS ]]; then
+    echo "Tags: $MEM_TAGS"
+    echo
+  fi
+
   echo 'This is your long-term memory, consisting of past conversations and knowledge learned from them.'
   echo "It lives in $(path_tilde "$MEM_ROOT") and is managed with the \`mem\` CLI (see \`mem --help\`)."
   echo
   echo '- Knowledge files can be read with `mem knowledge show <path>`.'
   echo '- Conversation transcripts can be read with `mem transcript show <id>`.'
   echo '- Both can be searched with `mem search <pattern>`.'
+
+  tags=$(conversation_tags)
+  [[ -z $tags ]] || echo "- Some conversations are tagged, search only those with \`--tag <tag>[,<tag>]...\`. Tags in use: ${tags//$'\n'/, }."
+
   echo
   echo "Knowledge is consolidated from conversations nightly, with git commit trailers (\`Session: <id>\`) linking back to conversations."
   echo "(To trace back a transcript from a knowledge file, use \`git -C $(path_tilde "$MEM_ROOT") log <file>\`.)"
@@ -512,7 +532,7 @@ context_render() {
 
   heading="## Recent conversations in $1"$'\n\n'
 
-  while IFS=$'\x1f' read -r file session cwd started ended consolidated; do
+  while IFS=$'\x1f' read -r file session cwd started ended consolidated tags; do
     name=$(basename "$file" .md)
     gist=$(conversation_summary "$MEM_ROOT/$file" | tr '\n' ' ' | awk '{ if (match($0, /\. [A-Z`]/)) $0 = substr($0, 1, RSTART); sub(/ +$/, ""); print }')
     entry="- ${started%%T*} ${name#????-??-??-} (${session:0:8}): $gist"
@@ -752,6 +772,8 @@ cmd_search() {
   arg --define cwd --short c --default ''
   arg --define only-knowledge --short k --flag
   arg --define only-transcripts --short t --flag
+  # TODO(robin): maybe use repeating here too.
+  arg --define tag --default ''
   arg --parse "$@"
 
   if ((argc != 1)); then
@@ -766,13 +788,18 @@ cmd_search() {
 
   targets=()
 
-  if [[ $only_transcripts == 0 ]]; then
+  if [[ $only_transcripts == 0 && -z $tag ]]; then
     mapfile -t -O "${#targets[@]}" targets < <(knowledge_list | sed 's|^|knowledge/|')
   fi
 
   if [[ $only_knowledge == 0 ]]; then
     mapfile -t -O "${#targets[@]}" targets < <(
-      conversation_list | awk -F $'\x1f' -v cwd="$cwd" 'cwd == "" || $3 == cwd || index($3, cwd "/") == 1 { print $1 }'
+      conversation_list | awk -F $'\x1f' -v cwd="$cwd" -v tags="$tag" '
+        BEGIN { n = split(tags, wanted, ",") }
+        cwd != "" && $3 != cwd && index($3, cwd "/") != 1 { next }
+        n == 0 { print $1; next }
+        { for (i = 1; i <= n; i++) if (index(" " $7 " ", " " wanted[i] " ")) { print $1; next } }
+      '
     )
   fi
 
@@ -838,7 +865,7 @@ cmd_consolidate() {
   batches=() members=()
   batch= member=
 
-  while IFS=$'\x1f' read -r file session cwd started ended consolidated; do
+  while IFS=$'\x1f' read -r file session cwd started ended consolidated tags; do
     [[ -z $consolidated ]] || continue
 
     if [[ $summaries == 1 ]]; then
@@ -955,6 +982,7 @@ cmd_complete() {
         transcript:ls:--cwd|transcript:list:--cwd|context:*:--cwd|search:*:--cwd) expect=cwd ;;
         transcript:ls:-c|transcript:list:-c|context:*:-c|search:*:-c|search:*:-[kt]*c) expect=cwd ;;
         transcript:ls:--since|transcript:list:--since) expect=text ;;
+        search:*:--tag) expect=tag ;;
         knowledge:commit:--from) expect=conversation ;;
         knowledge:commit:-m|knowledge:commit:--message) expect=text ;;
         *:-*) ;;
@@ -970,6 +998,7 @@ cmd_complete() {
     case $expect in
       cwd) complete_cwds ;;
       conversation) complete_conversations ;;
+      tag) conversation_tags ;;
       text) ;;
       *)
         case ${#words[@]}:${words[0]:-}:${words[1]:-}:$cur in
@@ -977,7 +1006,7 @@ cmd_complete() {
           *:transcript:ls:-*|*:transcript:list:-*) printf '%s\n' -c --cwd --since --unconsolidated ;;
           *:knowledge:commit:-*) printf '%s\n' --from -m --message ;;
           *:context:*:-*) printf '%s\n' -c --cwd ;;
-          *:search:*:-*) printf '%s\n' -c --cwd -k --only-knowledge -t --only-transcripts ;;
+          *:search:*:-*) printf '%s\n' -c --cwd -k --only-knowledge -t --only-transcripts --tag ;;
           *:consolidate:*:-*) printf '%s\n' --summaries --skip ;;
           *:-*) ;;
           0:*) printf '%s\n' init transcript knowledge context search sync consolidate hook completions ;;
