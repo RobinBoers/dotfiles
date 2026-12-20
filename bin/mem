@@ -282,8 +282,7 @@ TRANSCRIPT_META='
     ([$r[] | select(.type == "ai-title") | .aiTitle] | last),
     ($ts | .[0] | if . then stamp else null end),
     ($ts | last | if . then stamp else null end),
-    ([$r[] | events | select(.role == "assistant")] | length),
-    ([$r[] | .attachment? | select(.hookEvent? == "SessionStart") | .stdout // "" | capture("^# Memory\n\nTags: (?<v>[^\n]+)") | .v | splits(" +")] | unique | join(" "))
+    ([$r[] | events | select(.role == "assistant")] | length)
   ]
   | map(. // "" | tostring | gsub("[\u001f\n]"; " "))
   | join("\u001f")
@@ -332,7 +331,7 @@ transcript_prompt() {
 }
 
 transcript_import() {
-  IFS=$'\x1f' read -r session cwd name title started ended replies tags \
+  IFS=$'\x1f' read -r session cwd name title started ended replies \
     < <(jq -nRr --arg home "$HOME" "$TRANSCRIPT_LIB$TRANSCRIPT_META" <"$1")
 
   if [[ -z $session ]]; then
@@ -372,7 +371,13 @@ transcript_import() {
 
   lock
 
+  # Another import may have created it in the meantime.
+  [[ -n $file ]] || file=$(conversation_find "$session")
   [[ -n $file ]] || file=$(conversation_new "$started" "$title")
+
+  tags=$MEM_TAGS
+  [[ -n $tags || ! -e $MEM_ROOT/$file ]] || tags=$(fm_get "$MEM_ROOT/$file" tags)
+
   raw=raw/$session.jsonl
 
   mkdir -p "$MEM_ROOT/conversations" "$MEM_ROOT/raw"
@@ -462,12 +467,6 @@ knowledge_scoped() {
 context_header() {
   echo '# Memory'
   echo
-
-  # Claude Code stores this output in the transcript, where import finds the tags again.
-  if [[ -n $MEM_TAGS ]]; then
-    echo "Tags: $MEM_TAGS"
-    echo
-  fi
 
   echo 'This is your long-term memory, consisting of past conversations and knowledge learned from them.'
   echo "It lives in $(path_tilde "$MEM_ROOT") and is managed with the \`mem\` CLI (see \`mem --help\`)."
