@@ -601,6 +601,10 @@ apply() {
       [ -e "$f" ] || continue
       name=${f#"$dir"/}
 
+      if [ "$dir" = secrets.d ] && [ -d "$f" ] && is_node "${name%.d}"; then
+        continue
+      fi
+
       if [ "$name" != common ] && ! is_node "$name"; then
         err "$f: expected 'common' or a node"
       fi
@@ -655,6 +659,18 @@ apply_on() {
     else
       warn "$1: continuing with stale secrets"
     fi
+
+    for f in "secrets.d/$1.d"/*; do
+      [ -f "$f" ] || continue
+      name=${f##*/}
+
+      # Overwrite in place, replacing the file would detach it from running containers.
+      if output=$(bash -c "$SECRETS" < "$f"); then
+        printf '%s\n' "$output" | on "$host" "umask 007; mkdir -p /etc/lift/secrets.d; cat > $(squote "/etc/lift/secrets.d/$name")"
+      else
+        warn "$1: continuing with stale secrets for $name"
+      fi
+    done
   fi
 
   on "$host" "$(
