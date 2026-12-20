@@ -21,6 +21,7 @@ usage() {
 	echo "  remove, rm <name>        Remove a worktree."
 	echo "  launch [name]            Open IDE for a worktree."
 	echo "  prune, pr                Prune worktrees without a remote."
+	echo "  pull, pl                 Fast-forward worktrees from their remote."
 	echo
 	echo "HOOKS"
 	echo "  setup                    Run setup hook for current worktree."
@@ -42,6 +43,10 @@ usage() {
 	echo "  -A, --include-empty      Also include repos with no worktrees."
 	echo "  -n, --dry-run            Show what would be pruned."
 	echo "  -f, --force              Skip confirmation prompts."
+	echo
+	echo "PULL OPTIONS"
+	echo "  -a, --all                Pull all repos, not just the current."
+	echo "  -A, --include-empty      Also include repos with no worktrees."
 	echo
 	echo "SHELL INTEGRATION"
 	echo "  source <shell>           Injects shell integration."
@@ -415,6 +420,44 @@ do_prune_repo() {
 	done
 }
 
+cmd_pull() {
+	arg --define all --short a --flag
+	arg --define include-empty --short A --flag
+	arg --parse "$@"
+
+	if [ "$argc" -gt 0 ]; then
+		err "pull: unexpected argument '$argv_0'"
+	fi
+
+	[ "$include_empty" -eq 0 ] || all=1
+
+	resolve_repo
+
+	if [ "$all" -eq 1 ] || [ "$IN_REPO" -eq 0 ]; then
+		list_repos | while read -r WT_REPO_PATH; do
+			WT_REPO_NAME=$(basename "$WT_REPO_PATH")
+			if has_worktrees || [ "$include_empty" -eq 1 ]; then
+				do_pull_repo
+			fi
+		done
+	else
+		do_pull_repo
+	fi
+}
+
+do_pull_repo() {
+	git_p worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r p; do
+		br=$(git -C "$p" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')
+
+		if ! git -C "$p" rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
+			warn "pull: $WT_REPO_NAME/$br: no upstream, skipping"
+			continue
+		fi
+
+		git -C "$p" pull --ff-only --quiet || warn "pull: $WT_REPO_NAME/$br: cannot fast-forward, skipping"
+	done
+}
+
 do_prune_branches() {
 	dry_run=$1 force=$2
 
@@ -632,8 +675,9 @@ cmd_complete() {
 			co:*:-*|checkout:*:-*) printf '%s\n' -b --branch -F --fork ;;
 			rm:*:-*|remove:*:-*) printf '%s\n' -f --force ;;
 			pr:*:-*|prune:*:-*) printf '%s\n' -a --all -A --include-empty -n --dry-run -f --force ;;
+			pl:*:-*|pull:*:-*) printf '%s\n' -a --all -A --include-empty ;;
 			*:*:-*) ;;
-			:0:*) printf '%s\n' list ls checkout co move mv remove rm prune launch setup teardown ;;
+			:0:*) printf '%s\n' list ls checkout co move mv remove rm prune pull launch setup teardown ;;
 			co:[01]:*|checkout:[01]:*) complete_targets branches "$cur" ;;
 			mv:0:*|move:0:*|rm:0:*|remove:0:*|launch:0:*) complete_targets worktrees "$cur" ;;
 			source:0:*|completions:0:*) printf '%s\n' bash zsh fish ;;
@@ -745,6 +789,7 @@ case "${1:-}" in
 	mv|move) shift; cmd_move "$@" ;;
 	rm|remove) shift; cmd_remove "$@" ;;
 	prune|pr) shift; cmd_prune "$@" ;;
+	pull|pl) shift; cmd_pull "$@" ;;
 	launch) shift; cmd_launch "$@" ;;
 	setup) do_run_hook setup ;;
 	teardown) do_run_hook teardown ;;
