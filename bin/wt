@@ -99,12 +99,17 @@ resolve_worktree() {
 	esac
 
 	WT_BRANCH_NAME_REMOTE=$branch # may contain slashes
-	WT_BRANCH_NAME=$(sluggify "$branch") # only contains dashes
+	WT_BRANCH_NAME=$branch
 	WT_BRANCH_PATH=$(worktree_path_for_branch "$WT_BRANCH_NAME")
+
+	if [ -z "$WT_BRANCH_PATH" ]; then
+		WT_BRANCH_NAME=$(sluggify "$branch") # only contains dashes
+		WT_BRANCH_PATH=$(worktree_path_for_branch "$WT_BRANCH_NAME")
+	fi
 
 	# Never resolve to the primary checkout, `wt rm` would trash the repo.
 	if [ -z "$WT_BRANCH_PATH" ] || [ "$WT_BRANCH_PATH" = "$(primary_path)" ]; then
-		WT_BRANCH_PATH=$(worktree_path "$WT_BRANCH_NAME")
+		WT_BRANCH_PATH=$(worktree_path "$(sluggify "$branch")")
 	fi
 }
 
@@ -258,6 +263,11 @@ cmd_move() {
 		err "move: $old_branch: no such worktree"
 	fi
 
+	lock=$(worktree_lock "$old_path")
+	if [ -n "$lock" ]; then
+		err "move: $old_branch: worktree is $lock"
+	fi
+
 	new=$2
 
 	if [ "$in_repo" -eq 0 ]; then
@@ -289,6 +299,8 @@ cmd_move() {
 		err "move: destination already exists at $new_path"
 	fi
 
+	mkdir -p "$(dirname "$new_path")"
+
 	WT_BRANCH_NAME=$old_branch
 	WT_BRANCH_PATH=$old_path
 	run_hook teardown
@@ -319,6 +331,11 @@ cmd_remove() {
 
 	if ! worktree_exists "$WT_BRANCH_PATH"; then
 		err "remove: $WT_BRANCH_NAME: no such worktree"
+	fi
+
+	lock=$(worktree_lock "$WT_BRANCH_PATH")
+	if [ -n "$lock" ]; then
+		err "remove: $WT_BRANCH_NAME: worktree is $lock"
 	fi
 
 	if [ "$force" -eq 0 ]; then
@@ -374,6 +391,12 @@ do_prune_repo() {
 
 		[ -n "$WT_BRANCH_PATH" ] || continue
 		[ "$WT_BRANCH_PATH" != "$(primary_path)" ] || continue
+
+		lock=$(worktree_lock "$WT_BRANCH_PATH")
+		if [ -n "$lock" ]; then
+			warn "prune: $WT_BRANCH_NAME: worktree is $lock, skipping"
+			continue
+		fi
 
 		if [ "$dry_run" -eq 1 ]; then
 			printf 'would prune: %s\n  %s\n' "$WT_BRANCH_NAME" "$WT_BRANCH_PATH"
@@ -484,6 +507,14 @@ find_repo() {
 branch_exists() { git_p show-ref --verify --quiet "refs/heads/$1"; }
 worktree_exists() { git_p worktree list --porcelain | grep -Fqx "worktree $1"; }
 has_worktrees() { [ "$(git_p worktree list --porcelain | grep -c '^worktree ')" -gt 1 ]; }
+
+worktree_lock() {
+	git_p worktree list --porcelain | WT_LOCK_PATH=$1 awk '
+		/^worktree /{hit = substr($0, 10) == ENVIRON["WT_LOCK_PATH"]}
+		hit && $0 == "locked" {print}
+		hit && /^locked /{print "locked (" substr($0, 8) ")"}
+	'
+}
 
 confirm_removal() {
 	if [ "${1:-0}" -eq 0 ] && [ -n "$(git -C "$WT_BRANCH_PATH" status --porcelain)" ]; then
