@@ -90,9 +90,6 @@ case "${1:-}" in
     ;;
 
   load)
-    gpgconf --kill gpg-agent
-    eval "$(gpg-agent --allow-preset-passphrase --daemon)"
-
     for cred in "$DATA"/*.cred; do
       [ -f "$cred" ] || continue
       KEYID=$(basename "$cred" .cred)
