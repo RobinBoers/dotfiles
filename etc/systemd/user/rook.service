@@ -1,0 +1,6 @@
+[Unit]
+Description=Rook
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '. "$HOME/etc/env" && exec "$HOME/bin/rook" scan'
