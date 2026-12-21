@@ -715,6 +715,7 @@ cmd_knowledge_commit() {
 
   args=(commit --quiet -m "$message")
   staged=("${paths[@]}")
+  marks=()
 
   for s in "${sessions[@]}"; do
     # Sessions that are not imported yet still get a trailer, e.g. the current one.
@@ -724,6 +725,7 @@ cmd_knowledge_commit() {
       err "commit: ambiguous session '$s'"
     elif [[ -n $hits ]]; then
       s=$(fm_get "$MEM_ROOT/$hits" session)
+      [[ -n $(fm_get "$MEM_ROOT/$hits" consolidated) ]] || marks+=("$hits")
       fm_set "$MEM_ROOT/$hits" consolidated "$(date +%Y-%m-%d)"
       staged+=("$hits")
     fi
@@ -743,7 +745,13 @@ cmd_knowledge_commit() {
     return 0
   fi
 
-  repo_git "${args[@]}" -- "${staged[@]}"
+  if ! repo_git "${args[@]}" -- "${staged[@]}"; then
+    for f in "${marks[@]}"; do
+      fm_set "$MEM_ROOT/$f" consolidated ""
+    done
+
+    err "commit: git commit failed"
+  fi
 
   marked=$((${#staged[@]} - ${#paths[@]}))
   changes=("${paths[@]#knowledge/}")
