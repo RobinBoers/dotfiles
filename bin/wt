@@ -454,7 +454,7 @@ do_pull_repo() {
 			continue
 		fi
 
-		git -C "$p" pull --ff-only --quiet || warn "pull: $WT_REPO_NAME/$br: cannot fast-forward, skipping"
+		git -C "$p" pull --no-rebase --ff-only --quiet || warn "pull: $WT_REPO_NAME/$br: cannot fast-forward, skipping"
 	done
 }
 
