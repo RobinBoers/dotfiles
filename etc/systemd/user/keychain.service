@@ -1,0 +1,12 @@
+[Unit]
+Description=Keychain
+BindsTo=gpg-agent.service
+After=gpg-agent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '. "$HOME/etc/env" && exec keychain load'
+
+[Install]
+WantedBy=gpg-agent.service
