@@ -83,6 +83,7 @@ eval "$(memo wt completions zsh)"
 eval "$(memo sec completions zsh)"
 eval "$(memo passport completions zsh)"
 eval "$(memo rc completions zsh)"
+eval "$(memo fleet completions zsh)"
 eval "$(memo mem completions zsh)"
 
 unset MEMO

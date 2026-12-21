@@ -1,97 +1,174 @@
 #!/bin/sh
-# Claude Code sessions with Remote Control, each in a tab of a Rex session.
+# Claude Code remote control sessions as systemd user units.
 
 set -eu
 
+: "${RC_PROJECTS_DIR:=$HOME/projects/*}"
+
 usage() {
-	echo "Usage: $(basename "$0") <subcommand>"
+	echo "Usage: $(basename "$0") <subcommand> [project]"
 	echo
 	echo "SUBCOMMANDS"
-	echo "  start <name> <message>  Start a session in this directory."
-	echo "  send <name> <message>   Send a session a message."
-	echo "  read <name> [lines]     Show the end of its screen."
-	echo "  list, ls                List the sessions."
-	echo "  stop <name>             Stop a session."
+	echo "  add                      Trust, enable and start a session server."
+	echo "  remove, rm               Stop and disable a session server."
+	echo "  list, ls                 List session servers."
+	echo "  logs                     Follow the logs of a session server."
+	echo "  restart [name|--all]     Restart session servers, e.g. after an update."
+	echo "  run                      Run a session server in the foreground."
 	echo
 	echo "SHELL INTEGRATION"
-	echo "  completions <shell>     Injects shell completions."
+	echo "  completions <shell>      Injects shell completions."
 	echo
-	echo "Sessions are tabs in the Rex session \$RC_SESSION (default 'rc'). Claude gets"
-	echo "\$RC_SETTINGS as --settings."
+	echo "Projects are repos under \$RC_PROJECTS_DIR (or 'home' for ~)."
+	echo "If no name is given, the current working directory is assumed."
 	echo
 	exit 0
 }
 
-: ${RC_SESSION:=rc}
-: ${RC_SETTINGS:='{}'}
+unit() { printf 'rc@%s.service\n' "$1"; }
 
-session() {
-	rex ls --json | jq -er --arg m "$RC_SESSION" '.sessions[] | select(.label == $m) | .session_id'
+# Repo helpers
+
+current_repo() {
+	top=$(git rev-parse --show-toplevel 2>/dev/null) || err "not in a repo, specify a name"
+	basename "$top"
 }
 
-window() {
-	s=$(session) || err "no session '$1'"
-	rex window ls -s "$s" --json |
-		jq -er --arg n "$1" --arg f "$2" '.windows[] | select(.label == $n) | .[$f]' ||
-		err "no session '$1'"
+resolve_repo() {
+	if [ "$1" = 'home' ]; then
+		printf '%s\n' "$HOME"
+		return 0
+	fi
+
+	hits=$(printf '%s\n' "$RC_PROJECTS_DIR" | tr ':' '\n' | while read -r root; do
+		# Can be a glob, so $root is deliberately unquoted.
+		for p in $root/"$1"/; do
+			p=${p%/}
+			[ -d "$p/.git" ] || continue
+			printf '%s\n' "$p"
+		done
+	done)
+
+	if [ -z "$hits" ]; then
+		err "no such repo '$1' in RC_PROJECTS_DIR"
+	fi
+
+	count=$(printf '%s\n' "$hits" | wc -l | tr -d ' ')
+	if [ "$count" -gt 1 ]; then
+		err "ambiguous repo '$1': $(printf '%s\n' "$hits" | tr '\n' ' ')"
+	fi
+
+	printf '%s\n' "$hits"
+}
+
+# Config helpers
+
+config() {
+	printf '%s/.claude.json\n' "${CLAUDE_CONFIG_DIR:-$HOME}";
+}
+
+trusted() {
+	jq -e --arg p "$1" '.projects[$p].hasTrustDialogAccepted == true' "$(config)" >/dev/null
 }
 
 trust() {
-	config=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
-	tmp=$(mktemp "$config.XXXXXX")
-	jq --arg p "$1" '.projects[$p] += {
-		hasTrustDialogAccepted: true,
-		hasClaudeMdExternalIncludesApproved: true,
-		hasClaudeMdExternalIncludesWarningShown: true
-	}' "$config" >"$tmp"
-	mv "$tmp" "$config"
+	tmp=$(mktemp "$(config).XXXXXX")
+	jq --arg p "$1" '.projects[$p].hasTrustDialogAccepted = true' "$(config)" >"$tmp"
+	mv "$tmp" "$(config)"
+}
+
+enabled() {
+	jq -e '.remoteDialogSeen == true' "$(config)" >/dev/null
+}
+
+enable() {
+	tmp=$(mktemp "$(config).XXXXXX")
+	jq '.remoteDialogSeen = true' "$(config)" >"$tmp"
+	mv "$tmp" "$(config)"
 }
 
 # Subcommands
 
-cmd_start() {
-	[ "$#" -eq 2 ] || err "start: needs a name and a message"
-	name=$1
+cmd_add() {
+	name=${1:-$(current_repo)}
+	dir=$(resolve_repo "$name")
 
-	if s=$(session); then
-		rex window ls -s "$s" --json | jq -e --arg n "$name" '.windows | any(.label == $n) | not' >/dev/null ||
-			err "start: there already is a session '$name'"
+	[ -f "$(config)" ] || err "no $(config), log in to Claude first"
+
+	if ! enabled; then
+		prompt -y "Enable Remote Control on this machine?" || return 0
+		enable
 	fi
 
-	trust "$PWD"
-	set -- claude --permission-mode default --settings "$RC_SETTINGS" --remote-control "$RC_SESSION $name" "$2"
-
-	# Interactive, because ~/etc/env is only loaded by interactive shells.
-	if [ -n "${s:-}" ]; then
-		rex window new "$name" -s "$s" -c "$PWD" --interactive --focus=false --json -- "$@" >/dev/null
-	else
-		rex new "$RC_SESSION" --window "$name" -c "$PWD" --interactive --json -- "$@" >/dev/null
+	if ! trusted "$dir"; then
+		prompt -y "Trust $dir for Claude?" || return 0
+		trust "$dir"
 	fi
+
+	systemctl --user enable --now "$(unit "$name")"
 }
 
-cmd_send() {
-	[ "$#" -eq 2 ] || err "send: needs a name and a message"
-	b=$(window "$1" focused_block_id)
-	rex send -b "$b" "$2"
-	rex send-key -b "$b" enter
-}
-
-cmd_read() {
-	[ "$#" -ge 1 ] || err "read: needs a name"
-	rex capture -b "$(window "$1" focused_block_id)" --trim | tail -n "${2:-40}"
+cmd_remove() {
+	systemctl --user disable --now "$(unit "${1:-$(current_repo)}")"
 }
 
 cmd_list() {
-	s=$(session) || return 0
-	rex window ls -s "$s" --json | jq -r '.windows[].label'
+	systemctl --user list-units --all --plain --no-legend 'rc@*' | awk '{
+		name = $1
+		sub(/^rc@/, "", name)
+		sub(/\.service$/, "", name)
+		printf "%-24s %s (%s)\n", name, $3, $4
+	}'
 }
 
-cmd_stop() {
-	[ "$#" -eq 1 ] || err "stop: needs a name"
-	rex window close "$(window "$1" window_id)"
+cmd_logs() {
+	journalctl --user -f -u "$(unit "${1:-$(current_repo)}")"
+}
+
+cmd_restart() {
+	case "${1:-}" in
+		--all) systemctl --user restart 'rc@*' ;;
+		*) systemctl --user restart "$(unit "${1:-$(current_repo)}")" ;;
+	esac
+}
+
+cmd_run() {
+	[ -n "${1:-}" ] || err "run: specify a name"
+	dir=$(resolve_repo "$1")
+
+	# Only projects get worktrees.
+	if [ "$1" = 'home' ]; then
+		spawn='same-dir'
+	else
+		spawn='worktree'
+	fi
+
+	cd "$dir"
+	exec claude remote-control --spawn "$spawn"
 }
 
 # Completion
+
+list_repos() {
+	printf '%s\n' "$RC_PROJECTS_DIR" | tr ':' '\n' | while read -r root; do
+		# Can be a glob, so $root is deliberately unquoted.
+		for p in $root/*/; do
+			p=${p%/}
+			[ -d "$p/.git" ] || continue
+			printf '%s\n' "${p##*/}"
+		done
+	done
+}
+
+list_units() {
+	has systemctl || return 0
+	systemctl --user list-units --all --plain --no-legend 'rc@*' | awk '{
+		name = $1
+		sub(/^rc@/, "", name)
+		sub(/\.service$/, "", name)
+		print name
+	}'
+}
 
 cmd_complete() {
 	[ "$#" -eq 0 ] || shift
@@ -110,8 +187,10 @@ cmd_complete() {
 	{
 		case $sub:$n:$cur in
 			:0:-*) printf '%s\n' -h --help ;;
-			:0:*) printf '%s\n' start send read list ls stop completions ;;
-			send:0:*|read:0:*|stop:0:*) cmd_list 2>/dev/null ;;
+			:0:*) printf '%s\n' add remove rm list ls logs restart run completions ;;
+			add:0:*|run:0:*) echo home; list_repos ;;
+			rm:0:*|remove:0:*|logs:0:*) list_units ;;
+			restart:0:*) echo --all; list_units ;;
 			completions:0:*) printf '%s\n' bash zsh ;;
 		esac
 	} | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
@@ -147,15 +226,15 @@ case "${1:-}" in
 esac
 
 required claude
-required rex
 required jq
 
 case "${1:-}" in
 	""|-h|--help) usage ;;
-	start) shift; cmd_start "$@" ;;
-	send) shift; cmd_send "$@" ;;
-	read) shift; cmd_read "$@" ;;
+	add) shift; cmd_add "$@" ;;
+	rm|remove) shift; cmd_remove "$@" ;;
 	ls|list) shift; cmd_list ;;
-	stop) shift; cmd_stop "$@" ;;
+	logs) shift; cmd_logs "$@" ;;
+	restart) shift; cmd_restart "$@" ;;
+	run) shift; cmd_run "$@" ;;
 	*) err "unknown subcommand '$1'" ;;
 esac
