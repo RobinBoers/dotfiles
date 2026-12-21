@@ -1,0 +1,161 @@
+#!/bin/sh
+# Claude Code sessions with Remote Control, each in a tab of a Rex session.
+
+set -eu
+
+usage() {
+	echo "Usage: $(basename "$0") <subcommand>"
+	echo
+	echo "SUBCOMMANDS"
+	echo "  start <name> <message>  Start a session in this directory."
+	echo "  send <name> <message>   Send a session a message."
+	echo "  read <name> [lines]     Show the end of its screen."
+	echo "  list, ls                List the sessions."
+	echo "  stop <name>             Stop a session."
+	echo
+	echo "SHELL INTEGRATION"
+	echo "  completions <shell>     Injects shell completions."
+	echo
+	echo "Sessions are tabs in the Rex session \$FLEET_SESSION (default 'fleet'). Claude gets"
+	echo "\$FLEET_SETTINGS as --settings."
+	echo
+	exit 0
+}
+
+: ${FLEET_SESSION:=fleet}
+: ${FLEET_SETTINGS:='{}'}
+
+session() {
+	rex ls --json | jq -er --arg m "$FLEET_SESSION" '.sessions[] | select(.label == $m) | .session_id'
+}
+
+window() {
+	s=$(session) || err "no session '$1'"
+	rex window ls -s "$s" --json |
+		jq -er --arg n "$1" --arg f "$2" '.windows[] | select(.label == $n) | .[$f]' ||
+		err "no session '$1'"
+}
+
+trust() {
+	config=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
+	tmp=$(mktemp "$config.XXXXXX")
+	jq --arg p "$1" '.projects[$p] += {
+		hasTrustDialogAccepted: true,
+		hasClaudeMdExternalIncludesApproved: true,
+		hasClaudeMdExternalIncludesWarningShown: true
+	}' "$config" >"$tmp"
+	mv "$tmp" "$config"
+}
+
+# Subcommands
+
+cmd_start() {
+	[ "$#" -eq 2 ] || err "start: needs a name and a message"
+	name=$1
+
+	if s=$(session); then
+		rex window ls -s "$s" --json | jq -e --arg n "$name" '.windows | any(.label == $n) | not' >/dev/null ||
+			err "start: there already is a session '$name'"
+	fi
+
+	trust "$PWD"
+	set -- claude --permission-mode default --settings "$FLEET_SETTINGS" --remote-control "$FLEET_SESSION $name" "$2"
+
+	# Interactive, because ~/etc/env is only loaded by interactive shells.
+	if [ -n "${s:-}" ]; then
+		rex window new "$name" -s "$s" -c "$PWD" --interactive --focus=false --json -- "$@" >/dev/null
+	else
+		rex new "$FLEET_SESSION" --window "$name" -c "$PWD" --interactive --json -- "$@" >/dev/null
+	fi
+}
+
+cmd_send() {
+	[ "$#" -eq 2 ] || err "send: needs a name and a message"
+	b=$(window "$1" focused_block_id)
+	rex send -b "$b" "$2"
+	rex send-key -b "$b" enter
+}
+
+cmd_read() {
+	[ "$#" -ge 1 ] || err "read: needs a name"
+	rex capture -b "$(window "$1" focused_block_id)" --trim | tail -n "${2:-40}"
+}
+
+cmd_list() {
+	s=$(session) || return 0
+	rex window ls -s "$s" --json | jq -r '.windows[].label'
+}
+
+cmd_stop() {
+	[ "$#" -eq 1 ] || err "stop: needs a name"
+	rex window close "$(window "$1" window_id)"
+}
+
+# Completion
+
+cmd_complete() {
+	[ "$#" -eq 0 ] || shift
+	sub= n=0
+
+	while [ "$#" -gt 1 ]; do
+		case $1 in
+			-*) ;;
+			*) if [ -z "$sub" ]; then sub=$1; else n=$((n + 1)); fi ;;
+		esac
+		shift
+	done
+
+	cur=${1:-}
+
+	{
+		case $sub:$n:$cur in
+			:0:-*) printf '%s\n' -h --help ;;
+			:0:*) printf '%s\n' start send read list ls stop completions ;;
+			send:0:*|read:0:*|stop:0:*) cmd_list 2>/dev/null ;;
+			completions:0:*) printf '%s\n' bash zsh ;;
+		esac
+	} | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
+}
+
+cmd_completions() {
+	case "${1:-}" in
+		zsh)
+			cat <<-'EOF'
+				_fleet() {
+				  compadd -- ${(f)"$(command fleet complete "${(@)words[1,CURRENT]}" 2>/dev/null)"}
+				}
+				compdef _fleet fleet
+			EOF
+			;;
+
+		bash)
+			cat <<-'EOF'
+				_fleet() {
+				  mapfile -t COMPREPLY < <(command fleet complete "${COMP_WORDS[@]:0:COMP_CWORD+1}" 2>/dev/null)
+				}
+				complete -F _fleet fleet
+			EOF
+			;;
+
+		*) err "completions: unknown shell '${1:-}' (bash|zsh)" ;;
+	esac
+}
+
+case "${1:-}" in
+	complete) shift; cmd_complete "$@"; exit ;;
+	completions) shift; cmd_completions "$@"; exit ;;
+esac
+
+required claude
+required rex
+required jq
+
+case "${1:-}" in
+	""|-h|--help) usage ;;
+	start) shift; cmd_start "$@" ;;
+	send) shift; cmd_send "$@" ;;
+	read) shift; cmd_read "$@" ;;
+	ls|list) shift; cmd_list ;;
+	stop) shift; cmd_stop "$@" ;;
+	*) err "unknown subcommand '$1'" ;;
+esac
