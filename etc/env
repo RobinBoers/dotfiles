@@ -39,6 +39,8 @@ if [ -e "$HOME/.local/bin" ]; then
   export PATH="$PATH:$HOME/.local/bin"
 fi
 
+export SHELL_SESSIONS_DISABLE=1 # macOS sucks
+
 # Fix locales on macOS (needed for mosh/ssh to function)
 case $os in
   darwin*)
@@ -123,6 +125,7 @@ fi
 export DEBIAN_CHROOT="/var/chroots/debian"
 
 # Tell various programs to respect the XDG specification
+export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 export LESSHISTFILE="$XDG_CACHE_HOME/lesshst"
 export GOPATH="$XDG_DATA_HOME/go"
 export GOBIN="$XDG_BINARY_HOME"

@@ -51,7 +51,7 @@ shell-specific rc files:
 
 ```
 ~/.bashrc            -> delegates to ~/etc/bash/bashrc
-~/.zshenv            -> sets ZDOTDIR=~/etc/zsh
+~/.zshenv            -> loads ~/etc/env, which sets ZDOTDIR=~/etc/zsh
 ~/etc/zsh/.zshrc     -> the zsh rc
 ~/etc/bash/bashrc    -> the bash rc
 
