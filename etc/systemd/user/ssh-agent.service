@@ -1,0 +1,10 @@
+[Unit]
+Description=SSH agent
+
+[Service]
+ExecStartPre=/bin/rm -f %t/ssh-agent.socket
+ExecStart=/usr/bin/ssh-agent -D -a %t/ssh-agent.socket
+SuccessExitStatus=2
+
+[Install]
+WantedBy=default.target

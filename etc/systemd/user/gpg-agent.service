@@ -1,0 +1,12 @@
+[Unit]
+Description=GPG agent
+
+[Service]
+Type=forking
+ExecStartPre=/bin/sh -c '. "$HOME/etc/env" && exec gpgconf --create-socketdir'
+ExecStart=/bin/sh -c '. "$HOME/etc/env" && exec gpg-agent --daemon'
+ExecReload=/bin/sh -c '. "$HOME/etc/env" && exec gpgconf --reload gpg-agent'
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
