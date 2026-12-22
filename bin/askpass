@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SSH_ASKPASS handler that uses `sec` to autofill SSH key passwords.
+# SSH_ASKPASS handler that uses `sec` to autofill SSH key passphrases.
 
 set -euo pipefail
 

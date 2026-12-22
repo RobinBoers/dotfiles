@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Pinentry program that uses `sec` to autofill GPG key passphrases.
+
+set -euo pipefail
+
+# On macOS, use the system Keychain and pinentry program.
+if [ "$(uname)" = Darwin ]; then
+  exec /opt/homebrew/bin/pinentry-mac "$@"
+fi
+
+grip=$(gpg -K --with-colons --with-keygrip "$(< "$SEC_STORE/.gpg-id")" |
+  awk -F: '/^ssb/ { enc = $12 ~ /e/ } /^grp/ && enc { print $10 }') || grip=
+
+# Close the prompt when the agent cancels it, for example after Ctrl-C.
+trap 'kill $! 2>/dev/null; exit' INT TERM
+
+commands=
+
+echo OK
+
+while IFS= read -r line; do
+  case $line in
+    SETDESC*)
+      pattern='\(([^()]+)\) <|@([^.>]+)' # Finds entry for a GPG key in sec, matching on domain and comment.
+      [[ $line =~ $pattern ]] && name=${BASH_REMATCH[1]}${BASH_REMATCH[2]} || name=
+      ;;&
+
+    GETPIN)
+      entry=${name:+gpg/${name,,}}
+      name= # Autofill once, it may be rejected.
+
+      # Only try decryption if the sec store is unlocked, because it would otherwise
+      # deadlock on a double passphrase prompt.
+      if [[ $entry && $(gpg-connect-agent "keyinfo $grip" /bye) = *"$grip D - - 1 "* ]] &&
+        pass=$(sec "$entry" </dev/null); then
+        printf 'D %s\nOK\n' "${pass//%/%25}"
+        continue
+      fi
+      ;;&
+
+    GETPIN|CONFIRM*|MESSAGE*)
+      # Replay the conversation, but skip the replies already given.
+      pinentry "$@" < <(printf '%s\n' "$commands$line") \
+        > >(sed "1,$(grep -c '' <<< "$commands")d") &
+      wait $!
+      ;;
+
+    GETINFO*) printf 'D %s\nOK\n' $$ ;;
+    SETQUALITYBAR*|SETGENPIN*) echo OK ;; # These need a two-way conversation.
+    BYE*) echo OK; exit ;;
+    *) commands+=$line$'\n'; echo OK ;;
+  esac
+done
