@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Script to automatically load passphrases for SSH keys into the
+# agent upon boot. Passphrases are stored encrypted in sec.
+
+set -euo pipefail
+
+source sec
+
+required ssh-add
+required ssh-keygen
+
+TMP=$(mkpriv secssh)
+trap 'rm -rf "$TMP"' EXIT
+
+MEMO=$TMP/memo
+
+usage() {
+  echo "Usage: $(basename "$0") [opts] <subcommand>"
+  echo
+  echo "OPTIONS"
+  echo "  -h, --help     Show this help."
+  echo
+  echo "SUBCOMMANDS"
+  echo "  init           Stores passphrases of SSH keys in sec."
+  echo "  load           Loads SSH keys into the agent."
+  echo
+  exit 0
+}
+
+keys() {
+  for pub in "$HOME"/.ssh/*.pub; do
+    if [ -f "${pub%.pub}" ]; then
+      printf '%s\n' "${pub%.pub}"
+    fi
+  done
+}
+
+verify() {
+  quiet ssh-keygen -y -P "$2" -f "$1"
+}
+
+case "${1:-}" in
+  ""|-h|--help) usage ;;
+
+  init)
+    use-store
+
+    for key in $(keys); do
+      name=${key##*/}
+
+      if verify "$key" ''; then
+        continue
+      fi
+
+      if exists "ssh/$name"; then
+        load "ssh/$name"
+
+        if verify "$key" "$(get-primary)"; then
+          echo "Found $name."
+        else
+          warn "ssh/$name has the wrong passphrase, fix it with 'sec edit'"
+        fi
+
+        continue
+      fi
+
+      while true; do
+        read -rsp "Enter passphrase for $name: " passphrase
+        echo
+
+        if verify "$key" "$passphrase"; then
+          break
+        else
+          echo "Incorrect passphrase. Try again:"
+        fi
+      done
+
+      printf 'proto: ssh\npub: %s\n\n%s\n' "$(< "$key.pub")" "$passphrase" |
+        encrypt "$SEC_STORE/ssh/$name.gpg"
+
+      commit "Add ssh/$name." "ssh/$name.gpg"
+      echo "Stored $name."
+
+      unset passphrase
+    done
+    ;;
+
+  load)
+    use-store
+
+    for key in $(keys); do
+      if exists "ssh/${key##*/}"; then
+        SSH_ASKPASS=askpass SSH_ASKPASS_REQUIRE=force ssh-add "$key" < /dev/null
+      fi
+    done
+    ;;
+
+  *) err "unknown subcommand '$1'" ;;
+esac
