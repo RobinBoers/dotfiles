@@ -1,0 +1,14 @@
+[Unit]
+Description=Sec SSH
+BindsTo=ssh-agent.service
+After=ssh-agent.service keychain.service
+
+[Service]
+Type=oneshot
+Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
+ExecStart=/bin/sh -c '. "$HOME/etc/env" && exec secssh load'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=ssh-agent.service
