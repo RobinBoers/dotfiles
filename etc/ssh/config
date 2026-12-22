@@ -6,6 +6,9 @@ ControlMaster auto
 ControlPath ~/.ssh/cm-%C
 ControlPersist 60
 
+Host *
+  IdentityFile ~/.ssh/sweet
+
 Host s11
   User robinb
   HostName 94.124.122.11
@@ -28,28 +31,23 @@ Host bed
 
 Host oct oct.dupunk.to
   User axcelott
-  HostName oct.dupunk.to
-  IdentityFile ~/.ssh/sweet
+  HostName october
 
 Host nov nov.dupunk.to
   User axcelott
-  HostName nov.dupunk.to
-  IdentityFile ~/.ssh/sweet
+  HostName november
 
 Host dec dec.dupunk.to
   User axcelott
-  HostName dec.dupunk.to
-  IdentityFile ~/.ssh/sweet
+  HostName december
 
 Host feb
   User axcelott
-  HostName feb.dupunk.to
-  IdentityFile ~/.ssh/sweet
+  HostName february
 
 Host du
   User gitwastaken
   HostName nov.dupunk.to
-  IdentityFile ~/.ssh/sweet
 
 Host gh
   User git
@@ -64,12 +62,13 @@ Host cb
 Host mango.maakotheek.nl
   User maakadmin
   Port 3872
-  IdentityFile ~/.ssh/maakotheek
 
 Host maakotheek.nl
   User maakadmin
   Port 7158
+
+Host *.maakotheek.nl maakotheek.nl
   IdentityFile ~/.ssh/maakotheek
 
-Host *.11networks.nl
+Host *.11networks.nl 11networks.nl
   IdentityFile ~/.ssh/11networks
