@@ -62,5 +62,6 @@ eval "$(memo passport completions bash)"
 eval "$(memo rc completions bash)"
 eval "$(memo fleet completions bash)"
 eval "$(memo mem completions bash)"
+eval "$(memo tether completions bash)"
 
 unset MEMO
