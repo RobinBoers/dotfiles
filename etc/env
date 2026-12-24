@@ -73,6 +73,8 @@ else
   export FLEET_HOST=october
 fi
 
+export TETHER_HOST=moo
+
 # Default applications
 export EDITOR="hx"
 export BROWSER="chromium"
