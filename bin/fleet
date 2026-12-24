@@ -4,10 +4,16 @@
 set -eu
 
 usage() {
-	echo "Usage: $(basename "$0") <subcommand>"
+	echo "Usage: $(basename "$0") [-H <host>] <subcommand>"
+	echo
+	echo "OPTIONS"
+	echo "  -h, --help              Show this help."
+	echo "  -H, --host <host>       Run on another host over SSH."
+	echo "  -C <directory>          Run in a specific directory. Defaults to the current directory."
+	echo "                          Over SSH, tries to resolve the same directory relative to \$HOME."
 	echo
 	echo "SUBCOMMANDS"
-	echo "  start <name> <message>  Start a session in this directory."
+	echo "  start <name> <message>  Start a session."
 	echo "  send <name> <message>   Send a session a message."
 	echo "  read <name> [lines]     Show the end of its screen."
 	echo "  list, ls                List the sessions."
@@ -16,14 +22,34 @@ usage() {
 	echo "SHELL INTEGRATION"
 	echo "  completions <shell>     Injects shell completions."
 	echo
-	echo "Sessions are tabs in the Rex session \$FLEET_SESSION (default 'fleet'). Claude gets"
-	echo "\$FLEET_SETTINGS as --settings."
+	echo "ENVRIONMENT VARIABLES"
+	echo "  FLEET_HOST              The host if -H is not given. Defaults to 'local'."
+	echo "  FLEET_SESSION           The name of the Rex session. Defaults to 'fleet'."
+	echo "  FLEET_SETTINGS          Additional settings passed to Claude as --settings."
 	echo
 	exit 0
 }
 
+session_env=${FLEET_SESSION:-}
+
 : ${FLEET_SESSION:=fleet}
 : ${FLEET_SETTINGS:='{}'}
+: ${FLEET_HOST:=local}
+
+remote() {
+	[ "$FLEET_HOST" != local ]
+}
+
+squote() {
+	printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"
+}
+
+on() {
+	cmd='fleet -H local'
+	[ -z "$session_env" ] || cmd="FLEET_SESSION=$(squote "$session_env") $cmd"
+	for arg; do cmd="$cmd $(squote "$arg")"; done
+	ssh -T -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=5 "$FLEET_HOST" "$cmd"
+}
 
 session() {
 	rex ls --json | jq -er --arg m "$FLEET_SESSION" '.sessions[] | select(.label == $m) | .session_id'
@@ -50,7 +76,34 @@ trust() {
 # Subcommands
 
 cmd_start() {
+	dir=
+
+	while [ "$#" -gt 0 ]; do
+		case $1 in
+			-C) [ "$#" -ge 2 ] || err "start: -C needs a directory"; dir=$2; shift 2 ;;
+			*) break ;;
+		esac
+	done
+
 	[ "$#" -eq 2 ] || err "start: needs a name and a message"
+
+	if remote; then
+		if [ -z "$dir" ]; then
+			case $PWD/ in
+				"$HOME"/*) dir=${PWD#"$HOME"}; dir=${dir#/}; dir=${dir:-.} ;;
+				*) err "start: $PWD is not under \$HOME, use -C" ;;
+			esac
+		fi
+
+		on start -C "$dir" "$@"
+		return
+	fi
+
+	if [ -n "$dir" ]; then
+		[ -d "$dir" ] || err "start: no directory '$dir'"
+		cd "$dir"
+	fi
+
 	name=$1
 
 	if s=$(session); then
@@ -78,7 +131,8 @@ cmd_send() {
 
 cmd_read() {
 	[ "$#" -ge 1 ] || err "read: needs a name"
-	rex capture -b "$(window "$1" focused_block_id)" --trim | tail -n "${2:-40}"
+	b=$(window "$1" focused_block_id)
+	rex capture -b "$b" --trim | tail -n "${2:-40}"
 }
 
 cmd_list() {
@@ -88,7 +142,8 @@ cmd_list() {
 
 cmd_stop() {
 	[ "$#" -eq 1 ] || err "stop: needs a name"
-	rex window close "$(window "$1" window_id)"
+	w=$(window "$1" window_id)
+	rex window close "$w"
 }
 
 # Completion
@@ -99,6 +154,8 @@ cmd_complete() {
 
 	while [ "$#" -gt 1 ]; do
 		case $1 in
+			-H|--host) if [ "$#" -gt 2 ]; then FLEET_HOST=$2; shift; else sub=$1; fi ;;
+			-C) [ "$#" -gt 2 ] && shift ;;
 			-*) ;;
 			*) if [ -z "$sub" ]; then sub=$1; else n=$((n + 1)); fi ;;
 		esac
@@ -109,9 +166,10 @@ cmd_complete() {
 
 	{
 		case $sub:$n:$cur in
-			:0:-*) printf '%s\n' -h --help ;;
+			:0:-*) printf '%s\n' -h --help -H --host ;;
 			:0:*) printf '%s\n' start send read list ls stop completions ;;
-			send:0:*|read:0:*|stop:0:*) cmd_list 2>/dev/null ;;
+			start:0:-*) printf '%s\n' -C ;;
+			send:0:*|read:0:*|stop:0:*) if remote; then on list; else cmd_list; fi 2>/dev/null ;;
 			completions:0:*) printf '%s\n' bash zsh ;;
 		esac
 	} | cur=$cur awk 'index($0, ENVIRON["cur"]) == 1'
@@ -146,9 +204,24 @@ case "${1:-}" in
 	completions) shift; cmd_completions "$@"; exit ;;
 esac
 
-required claude
-required rex
-required jq
+while [ "$#" -gt 0 ]; do
+	case $1 in
+		-H|--host) [ -n "${2:-}" ] || err "$1: missing host"; FLEET_HOST=$2; shift 2 ;;
+		*) break ;;
+	esac
+done
+
+if remote; then
+	required ssh
+
+	case ${1:-} in
+		send|read|ls|list|stop) on "$@"; exit ;;
+	esac
+else
+	required claude
+	required rex
+	required jq
+fi
 
 case "${1:-}" in
 	""|-h|--help) usage ;;

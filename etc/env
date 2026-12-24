@@ -67,6 +67,12 @@ if [ -n "$SSH_CONNECTION" ] && [ -f /etc/lift/cluster.env ]; then
   export LIFT_LOCAL=1
 fi
 
+if [ -n "$SSH_CONNECTION" ]; then
+  export FLEET_HOST=local
+else
+  export FLEET_HOST=october
+fi
+
 # Default applications
 export EDITOR="hx"
 export BROWSER="chromium"
