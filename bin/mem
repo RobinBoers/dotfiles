@@ -913,7 +913,7 @@ cmd_consolidate() {
       MEM_NESTED=1 claude -p --model sonnet --no-session-persistence \
         --setting-sources project,local \
         --permission-mode dontAsk \
-        --allowedTools 'Bash(mem *)' Read Grep Glob 'Edit(knowledge/**)'; then
+        --allowedTools 'Bash(mem *)' Read Grep Glob "Edit(/$MEM_ROOT/knowledge/**)"; then
       detach sync
       err "consolidate: claude failed, rerun to continue"
     fi
