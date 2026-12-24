@@ -369,6 +369,9 @@ transcript_import() {
     title=$(transcript_name "$summary" "$session")
   fi
 
+  # The user may have deleted the conversation in the meantime.
+  [[ -e $1 ]] || return 0
+
   lock
 
   # Another import may have created it in the meantime.
