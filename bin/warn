@@ -4,7 +4,8 @@
 if [ "$(uname)" = "Darwin" ]; then
   CMD=$(basename "$(ps -p "$PPID" -o args= | awk '{for(i=2;i<=NF;i++) if($i!~/^-/){print $i; exit}}')")
 else
-  CMD=$(cat "/proc/$PPID/comm")
+  CMD=$(tr '\0' '\n' < "/proc/$PPID/cmdline" | awk 'NR > 1 && !/^-/ { print; exit }')
+  if [ -f "$CMD" ]; then CMD=$(basename "$CMD"); else CMD=$(cat "/proc/$PPID/comm"); fi
 fi
 
 printf '%s: warning: %s\n' "$CMD" "$1" >&2
