@@ -1,4 +1,4 @@
-lalt - return : open -a Rex && /opt/homebrew/bin/rex do client.tab.new
+lalt - return : open -a Rex && /Users/axcelott/bin/darwin/terminal
 lalt + shift - return : open -a Rex && /opt/homebrew/bin/rex do pane.split direction=auto
 lalt - q : /opt/homebrew/bin/yabai -m window --close
 
