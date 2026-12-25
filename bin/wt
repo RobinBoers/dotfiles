@@ -748,21 +748,25 @@ complete_targets() {
 # Ask the wrapping shell function to cd here after we exit. For this,
 # configure `wt source <shell>` in your shell.
 request_cd() {
-	mkdir -p "$WT_STATE_DIR"
-	printf '%s\n' "$1" >"$WT_STATE_DIR/cd"
+	[ -n "${WT_CD_FILE:-}" ] || return 0
+	printf '%s\n' "$1" >"$WT_CD_FILE"
 }
 
 cmd_source() {
-	state="$WT_STATE_DIR/cd"
-
 	case "${1:-}" in
 		bash|zsh)
 			cat <<-EOF
 				wt() {
-					command wt "\$@" || return
-					if [ -f "$state" ]; then
-						cd "\$(cat "$state")" && rm -f "$state"
+					local __wt_cd __wt_rc
+					mkdir -p "$WT_STATE_DIR" &&
+						__wt_cd=\$(mktemp "$WT_STATE_DIR/cd.XXXXXX") || return
+					WT_CD_FILE=\$__wt_cd command wt "\$@"
+					__wt_rc=\$?
+					if [ "\$__wt_rc" -eq 0 ] && [ -s "\$__wt_cd" ]; then
+						cd "\$(cat "\$__wt_cd")" || __wt_rc=\$?
 					fi
+					rm -f "\$__wt_cd"
+					return "\$__wt_rc"
 				}
 			EOF
 			;;
@@ -770,10 +774,16 @@ cmd_source() {
 		fish)
 			cat <<-EOF
 				function wt
-					command wt \$argv; or return
-					if test -f "$state"
-						cd (cat "$state"); and rm -f "$state"
+					mkdir -p "$WT_STATE_DIR"; or return
+					set -l f (mktemp "$WT_STATE_DIR/cd.XXXXXX"); or return
+					WT_CD_FILE=\$f command wt \$argv
+					set -l rc \$status
+					if test \$rc -eq 0 -a -s \$f
+						cd (cat \$f)
+						set rc \$status
 					end
+					rm -f \$f
+					return \$rc
 				end
 			EOF
 			;;
