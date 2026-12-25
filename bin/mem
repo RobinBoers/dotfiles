@@ -139,20 +139,37 @@ lock() {
   n=0
 
   until swallow mkdir "$MEM_LOCK"; do
+    if stale; then
+      continue
+    fi
+
     n=$((n + 1))
 
     if ((n >= 120)); then
-      err "$MEM_LOCK is held, remove it if stale"
+      err "$MEM_LOCK is held by pid $(swallow cat "$MEM_LOCK/pid" || echo '?')"
     fi
 
     sleep 1
   done
 
-  trap 'try rmdir "$MEM_LOCK"' EXIT
+  echo "$BASHPID" >"$MEM_LOCK/pid"
+  trap 'try rm -r "$MEM_LOCK"' EXIT
+}
+
+stale() {
+  local pid
+  pid=$(swallow cat "$MEM_LOCK/pid") || return 1
+
+  if quiet kill -0 "$pid"; then
+    return 1
+  fi
+
+  warn "removing stale lock of pid $pid"
+  swallow mv "$MEM_LOCK" "$MEM_LOCK.$BASHPID" && rm -r "$MEM_LOCK.$BASHPID"
 }
 
 unlock() {
-  rmdir "$MEM_LOCK"
+  rm -r "$MEM_LOCK"
   trap - EXIT
 }
 
@@ -313,7 +330,7 @@ transcript_prompt() {
 
   response=$(
     printf '%s\n\n<%s>\n%s\n</%s>\n' "$(<"$MEM_ROOT/$prompt")" "$2" "$3" "$2" |
-      MEM_NESTED=1 claude -p --model haiku --no-session-persistence --tools '' --output-format json
+      MEM_SKIP=1 claude -p --model haiku --no-session-persistence --tools '' --output-format json
   )
 
   if [[ $(jq -r .is_error <<<"$response") == true ]]; then
@@ -765,7 +782,7 @@ cmd_knowledge_commit() {
   unlock
 
   # A consolidation run syncs once, when it's done.
-  if [[ -z ${MEM_NESTED:-} ]]; then
+  if [[ -z ${MEM_SKIP:-} ]]; then
     detach sync
   fi
 }
@@ -913,7 +930,7 @@ cmd_consolidate() {
     step "Consolidating batch $((i + 1))/${#batches[@]}"
 
     if ! printf '%s\n\n%s' "$(<prompts/consolidation.md)" "${batches[i]}" |
-      MEM_NESTED=1 claude -p --model sonnet --no-session-persistence \
+      MEM_SKIP=1 claude -p --model sonnet --no-session-persistence \
         --setting-sources project,local \
         --permission-mode dontAsk \
         --allowedTools 'Bash(mem *)' Read Grep Glob "Edit(/$MEM_ROOT/knowledge/**)"; then
@@ -952,7 +969,7 @@ cmd_hook() {
   fi
 
   # Hooks fire inside mem's own claude runs too.
-  [[ -z ${MEM_NESTED:-} ]] || return 0
+  [[ -z ${MEM_SKIP:-} ]] || return 0
   [[ -d $MEM_ROOT/.git ]] || return 0
 
   IFS=$'\x1f' read -r event session cwd transcript \
