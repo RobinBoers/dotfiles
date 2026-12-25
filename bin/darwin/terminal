@@ -1,0 +1,16 @@
+#!/bin/sh -eu
+# Opens a new terminal window in a persistent Rex session.
+
+required rex
+required jq
+
+SESSION=imagine
+
+if quiet rex session inspect $SESSION; then
+  WINDOW=$(rex window new -s $SESSION --json | jq -r .window_id)
+else
+  WINDOW=$(rex new $SESSION --json | jq -r '.initial_windows[0].window_id')
+fi
+
+id=$(rex session inspect $SESSION --json | jq -r .session_id)
+rex do session.select session_id=$id window_id=$WINDOW
