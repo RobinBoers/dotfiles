@@ -12,13 +12,12 @@ field() { printf '%s' "$input" | jq -r ".$1"; }
 
 case "${1:-}" in
 	create)
-		# Private state dir, so concurrent sessions don't race on wt's cd file.
-		state=$(mktemp -d)
-		trap 'rm -r "$state"' EXIT
+		cd_file=$(mktemp)
+		trap 'rm -f "$cd_file"' EXIT
 
 		cd "$(field cwd)"
-		WT_STATE_DIR=$state wt co -b "$(field name)" >&2
-		cat "$state/cd"
+		WT_CD_FILE=$cd_file wt co -b "$(field name)" >&2
+		cat "$cd_file"
 		;;
 
 	remove)
