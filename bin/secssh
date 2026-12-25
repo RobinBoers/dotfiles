@@ -76,7 +76,7 @@ case "${1:-}" in
       done
 
       printf 'proto: ssh\npub: %s\n\n%s\n' "$(< "$key.pub")" "$passphrase" |
-        encrypt "$SEC_STORE/ssh/$name.gpg"
+        encrypt "$__sec__store/ssh/$name.gpg"
 
       commit "Add ssh/$name." "ssh/$name.gpg"
       echo "Stored $name."
