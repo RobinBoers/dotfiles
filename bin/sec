@@ -43,26 +43,26 @@ resolve-store() {
 use-store() {
   name=${1:-$SEC_STORE}
 
-  if ! SEC_STORE=$(resolve-store "$name"); then
+  if ! __sec__store=$(resolve-store "$name"); then
     err "no such store: $name" || return
   fi
 
   # Prevent git from falling through to other repositories.
-  export GIT_CEILING_DIRECTORIES=${SEC_STORE%/*}
+  export GIT_CEILING_DIRECTORIES=${__sec__store%/*}
 
   check-store
 }
 
 check-store() {
-  if [ ! -d "$SEC_STORE/.git" ]; then
-    err "$SEC_STORE is not a git repository" || return
+  if [ ! -d "$__sec__store/.git" ]; then
+    err "$__sec__store is not a git repository" || return
   fi
 
-  status=$(memo git -C "$SEC_STORE" status --porcelain=v2 --branch) || return
+  status=$(memo git -C "$__sec__store" status --porcelain=v2 --branch) || return
 
   # Lines starting with '#' are headers, any other line is a change.
   if [[ $'\n'$status == *$'\n'[!#]* ]]; then
-    err "$SEC_STORE has uncommitted changes" || return
+    err "$__sec__store has uncommitted changes" || return
   fi
 }
 
@@ -77,7 +77,7 @@ encrypt() {
 
   while IFS= read -r id; do
     [ -z "$id" ] || recipients+=(-r "$id")
-  done < "$SEC_STORE/.gpg-id"
+  done < "$__sec__store/.gpg-id"
 
   mkdir -p "${1%/*}"
   gpg -eq --batch --yes --compress-algo=none --no-encrypt-to "${recipients[@]}" -o "$1.tmp"
@@ -91,24 +91,24 @@ decrypt() {
 # Git helpers
 
 commit() {
-  git -C "$SEC_STORE" add -A -- "${@:2}"
+  git -C "$__sec__store" add -A -- "${@:2}"
 
-  if ! git -C "$SEC_STORE" diff --cached --quiet -- "${@:2}"; then
-    git -C "$SEC_STORE" commit -qm "$1" -- "${@:2}"
+  if ! git -C "$__sec__store" diff --cached --quiet -- "${@:2}"; then
+    git -C "$__sec__store" commit -qm "$1" -- "${@:2}"
   fi
 }
 
 # Entry helpers
 
 list-entries() (
-  cd "$SEC_STORE" &&
+  cd "$__sec__store" &&
     find . -path ./.git -prune -o -type f -name '*.gpg' -print |
     sed 's|^\./||; s|\.gpg$||' |
     LC_ALL=C sort
 )
 
 exists() {
-  [ -f "$SEC_STORE/${1#./}.gpg" ]
+  [ -f "$__sec__store/${1#./}.gpg" ]
 }
 
 parse() {
@@ -140,7 +140,7 @@ parse() {
 }
 
 load() {
-  content=$(decrypt "$SEC_STORE/${1#./}.gpg") || exit 1
+  content=$(decrypt "$__sec__store/${1#./}.gpg") || exit 1
   parse "$1" < <(printf '%s\n' "$content")
 }
 
@@ -190,8 +190,8 @@ default-proto() {
   parent=$(dirname "$1")
 
   while :; do
-    if [ -f "$SEC_STORE/$parent/.sec-proto" ]; then
-      read -r proto < "$SEC_STORE/$parent/.sec-proto" || true
+    if [ -f "$__sec__store/$parent/.sec-proto" ]; then
+      read -r proto < "$__sec__store/$parent/.sec-proto" || true
       printf '%s\n' "$proto"
       return 0
     fi
@@ -206,8 +206,8 @@ read-template() {
 
   if [ -z "$proto" ]; then
     echo 'pass!:'
-  elif [ -f "$SEC_STORE/.sec/protos/$proto" ]; then
-    expand-template "$1" < "$SEC_STORE/.sec/protos/$proto"
+  elif [ -f "$__sec__store/.sec/protos/$proto" ]; then
+    expand-template "$1" < "$__sec__store/.sec/protos/$proto"
   else
     warn "no template for '$proto'"
     printf 'proto: %s\npass!:\n' "$proto"
@@ -388,7 +388,7 @@ index-record() {
 index-read() {
   declare -g __sec__indexed=
 
-  file=$(index-file "$SEC_STORE")
+  file=$(index-file "$__sec__store")
   [ -f "$file" ] || return 0
 
   plain=$(decrypt "$file")
@@ -419,14 +419,14 @@ index-write() {
       mapfile -t lines <<< "${__sec__index[$entry]%$'\n'}"
       printf '\t%s\n' "${lines[@]}"
     done
-  } | encrypt "$(index-file "$SEC_STORE")"
+  } | encrypt "$(index-file "$__sec__store")"
 }
 
 index-update() {
   # Incrementally rebuilds the index based on git.
 
   declare -gA __sec__index=()
-  head=$(git -C "$SEC_STORE" rev-parse -q --verify HEAD) || return 0
+  head=$(git -C "$__sec__store" rev-parse -q --verify HEAD) || return 0
 
   if [ "${1:-}" = 'full' ]; then
     __sec__indexed=
@@ -436,10 +436,10 @@ index-update() {
 
   declare -gA changed=()
 
-  if [ -n "$__sec__indexed" ] && swallow git -C "$SEC_STORE" cat-file -e "$__sec__indexed^{commit}"; then
+  if [ -n "$__sec__indexed" ] && swallow git -C "$__sec__store" cat-file -e "$__sec__indexed^{commit}"; then
     while IFS= read -rd '' path; do
       changed[${path%.gpg}]=1
-    done < <(git -C "$SEC_STORE" diff -z --name-only --no-renames "$__sec__indexed" HEAD -- '*.gpg')
+    done < <(git -C "$__sec__store" diff -z --name-only --no-renames "$__sec__indexed" HEAD -- '*.gpg')
   else
     __sec__index=()
   fi
@@ -579,7 +579,7 @@ edit() {
   fi
 
   awk '!body && /^[A-Za-z0-9_.-]+!?: ?$/ { next } /^$/ { body = 1 } 1' "$TMP/entry" |
-    encrypt "$SEC_STORE/$1.gpg" # Drops empty header fields
+    encrypt "$__sec__store/$1.gpg" # Drops empty header fields
 
   commit "$3" "$1.gpg"
 }
@@ -633,7 +633,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       load "$path"
       value=$(get-primary) || err "$path has no primary secret"
       emit "$copy" "$qr" "$value"
-    elif [ -d "$SEC_STORE/$path" ]; then
+    elif [ -d "$__sec__store/$path" ]; then
       cmd-ls "${path%/}/"
     else
       err "$path is not in the store"
@@ -707,11 +707,11 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     if exists "$path"; then
       prompt -n "Replace password of $path?" || exit 1
 
-      content=$(decrypt "$SEC_STORE/$path.gpg")
+      content=$(decrypt "$__sec__store/$path.gpg")
 
       content=$(printf '%s\n' "$content" | set-password "$password") || err "$path has no 'pass' field"
 
-      printf '%s\n' "$content" | encrypt "$SEC_STORE/$path.gpg"
+      printf '%s\n' "$content" | encrypt "$__sec__store/$path.gpg"
       commit "Replace password of $path with a generated one." "$path.gpg"
     else
       cmd-add "$path" '' "$password"
@@ -729,7 +729,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       err "$path is not in the store"
     fi
 
-    content=$(decrypt "$SEC_STORE/$path.gpg")
+    content=$(decrypt "$__sec__store/$path.gpg")
     edit "$path" "$content" "Edit $path using ${EDITOR##*/}."
   }
 
@@ -738,7 +738,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     if [ -n "$store" ]; then
       use-store "$store"
-      dirs=("$SEC_STORE")
+      dirs=("$__sec__store")
     else
       mapfile -t dirs < <(list-stores)
     fi
@@ -766,7 +766,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     args=()
 
     for pattern; do
-      if [[ $pattern != */ ]] && [ -d "$SEC_STORE/${pattern#./}" ]; then
+      if [[ $pattern != */ ]] && [ -d "$__sec__store/${pattern#./}" ]; then
         pattern+=/
       fi
 
@@ -815,13 +815,13 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     if exists "$from"; then
       src=$from.gpg
-    elif [ -d "$SEC_STORE/${from%/}" ]; then
+    elif [ -d "$__sec__store/${from%/}" ]; then
       src=${from%/}
     else
       err "$from is not in the store"
     fi
 
-    if [[ $to == */ ]] || [ -d "$SEC_STORE/$to" ]; then
+    if [[ $to == */ ]] || [ -d "$__sec__store/$to" ]; then
       dst=${to%/}/${src##*/}
     elif [[ $src == *.gpg ]]; then
       dst=$to.gpg
@@ -829,14 +829,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       dst=$to
     fi
 
-    if [ -d "$SEC_STORE/$dst" ]; then
+    if [ -d "$__sec__store/$dst" ]; then
       err "${dst%.gpg} already exists"
-    elif [ -e "$SEC_STORE/$dst" ] && [ "$force" = 0 ]; then
+    elif [ -e "$__sec__store/$dst" ] && [ "$force" = 0 ]; then
       err "${dst%.gpg} already exists, use -f"
     fi
 
     (
-      cd "$SEC_STORE"
+      cd "$__sec__store"
       mkdir -p "$(dirname "$dst")"
 
       case $1 in
@@ -847,7 +847,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     if [ "$1" = 'mv' ]; then
       commit "Rename $from to $to." "$src" "$dst"
-      (cd "$SEC_STORE" && try rmdir -p "$(dirname "$src")")
+      (cd "$__sec__store" && try rmdir -p "$(dirname "$src")")
     else
       commit "Copy $from to $to." "$dst"
     fi
@@ -861,7 +861,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     if exists "$path"; then
       file=$path.gpg
-    elif [ -d "$SEC_STORE/${path%/}" ]; then
+    elif [ -d "$__sec__store/${path%/}" ]; then
       [ "$recursive" = 1 ] || err "$path is a directory, use -r"
       file=${path%/}
     else
@@ -870,9 +870,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     [ "$force" = 1 ] || prompt -n "Remove $path?" || exit 1
 
-    rm -r "$SEC_STORE/$file"
+    rm -r "$__sec__store/$file"
     commit "Remove $path from store." "$file"
-    (cd "$SEC_STORE" && try rmdir -p "$(dirname "$file")")
+    (cd "$__sec__store" && try rmdir -p "$(dirname "$file")")
   }
 
   cmd-init() {
@@ -895,16 +895,16 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     use-store "$path"
 
     old=
-    [ ! -f "$SEC_STORE/.gpg-id" ] || old=$(< "$SEC_STORE/.gpg-id")
-    printf '%s\n' "$@" > "$SEC_STORE/.gpg-id"
+    [ ! -f "$__sec__store/.gpg-id" ] || old=$(< "$__sec__store/.gpg-id")
+    printf '%s\n' "$@" > "$__sec__store/.gpg-id"
 
     if [ -z "$old" ]; then
       commit "Initialize store for $*." .
-    elif [ "$old" != "$(< "$SEC_STORE/.gpg-id")" ]; then
+    elif [ "$old" != "$(< "$__sec__store/.gpg-id")" ]; then
       mapfile -t entries < <(list-entries)
 
       for entry in "${entries[@]}"; do
-        decrypt "$SEC_STORE/$entry.gpg" | encrypt "$SEC_STORE/$entry.gpg"
+        decrypt "$__sec__store/$entry.gpg" | encrypt "$__sec__store/$entry.gpg"
       done
 
       commit "Reencrypt store for $*." .
@@ -922,10 +922,10 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   complete-entries() {
     use-store "$1"
 
-    for f in "$SEC_STORE/${3%"${3##*/}"}"*; do
-      f=${f#"$SEC_STORE/"}
+    for f in "$__sec__store/${3%"${3##*/}"}"*; do
+      f=${f#"$__sec__store/"}
 
-      if [ -d "$SEC_STORE/$f" ]; then
+      if [ -d "$__sec__store/$f" ]; then
         printf '%s\n' "$2$f/"
       elif [[ $f == *.gpg ]]; then
         printf '%s\n' "$2${f%.gpg}"
@@ -936,7 +936,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   complete-protos() {
     use-store "$1"
 
-    for f in "$SEC_STORE"/.sec/protos/*; do
+    for f in "$__sec__store"/.sec/protos/*; do
       printf '%s\n' "$2${f##*/}"
     done
   }
@@ -1071,7 +1071,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         [ "$help" = 0 ] || usage
         shift "$i"
         use-store "$store"
-        exec git -C "$SEC_STORE" "$@"
+        exec git -C "$__sec__store" "$@"
         ;;
       *) break ;;
     esac

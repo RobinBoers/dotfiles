@@ -74,10 +74,10 @@ fi
 
 use-store "$store"
 
-recent=$(find "$SEC_STORE/.git/FETCH_HEAD" -mmin -2 2>/dev/null || true)
+recent=$(find "$__sec__store/.git/FETCH_HEAD" -mmin -2 2>/dev/null || true)
 
-if [ "$offline" = 0 ] && [ -z "$recent" ] && [ -n "$(swallow git -C "$SEC_STORE" remote)" ]; then
-  if ! git -C "$SEC_STORE" pull -q --ff-only >&2; then
+if [ "$offline" = 0 ] && [ -z "$recent" ] && [ -n "$(swallow git -C "$__sec__store" remote)" ]; then
+  if ! git -C "$__sec__store" pull -q --ff-only >&2; then
     warn 'pull failed, using the local copy'
   fi
 fi
@@ -104,7 +104,7 @@ resolve() {
       err "$path is not in the store"
     fi
 
-    plain[$path]=$(decrypt "$SEC_STORE/$path.gpg") || exit 1
+    plain[$path]=$(decrypt "$__sec__store/$path.gpg") || exit 1
   fi
 
   parse "$path" <<< "${plain[$path]}"
