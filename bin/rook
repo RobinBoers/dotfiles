@@ -595,7 +595,7 @@ cmd_scan() {
 			echo '<ignores>'
 			cat "$dir/ignores.json"
 			echo '</ignores>'
-		} | claude -p --name rook --output-format json $TOOLS >"$dir/claude.json" || true
+		} | MEM_SKIP=1 claude -p --name rook --output-format json $TOOLS >"$dir/claude.json" || true
 
 		if ! quiet jq -e '.is_error == false' "$dir/claude.json"; then
 			reason=$(swallow jq -r '.result // .subtype // empty' "$dir/claude.json" || true)
