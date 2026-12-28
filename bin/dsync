@@ -21,8 +21,13 @@ dest="$2"
 shift 2
 
 flags=(-ciavP --delete --exclude .git --exclude Bakefile)
-preview=$(rsync -n "${flags[@]}" "$src" "$dest" "$@" 2>&1 \
-  | grep -Ev '^$|^sending incremental file list|^sent [0-9]|^total size |^\.[fd]\.\.t' || true)
+
+if ! output=$(rsync -n "${flags[@]}" "$src" "$dest" "$@" 2>&1); then
+  echo "$output" >&2
+  err "dry run failed"
+fi
+
+preview=$(grep -Ev '^$|^sending incremental file list|^sent [0-9]|^total size |^\.[fd]\.\.t' <<< "$output" || true)
 
 if [ -z "$preview" ]; then
   echo "Nothing to sync."
