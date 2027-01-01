@@ -319,7 +319,7 @@ IGNORING='
 			| (($m | map(select(.repo == null)) | first) // ($m | first) | {reason, until}?) as $why
 			| if ($m | any(.repo == null)) then . + {ignored: true, ignore: $why}
 			  else ($f.repos - ($m | map(.repo))) as $left
-				| if ($left | length) == 0 then . + {ignored: true, ignore: $why}
+				| if ($f.repos | length) > 0 and ($left | length) == 0 then . + {ignored: true, ignore: $why}
 				  else . + {repos: $left, ignored: false} end
 			  end);
 '
