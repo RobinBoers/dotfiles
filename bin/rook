@@ -11,6 +11,7 @@ required yq
 required trivy
 
 : "${ROOK_PROJECTS_DIR:=$HOME/projects/*}"
+: "${ROOK_EXCLUDE_DIR:=}"
 : "${ROOK_DATA_DIR:=${XDG_DATA_HOME:-$HOME/.local/share}/rook}"
 
 : "${ROOK_FEEDS=
@@ -159,6 +160,9 @@ list_repos() {
 		for p in $root/*/; do
 			p=${p%/}
 			[ -d "$p/.git" ] || continue
+			case ":$ROOK_EXCLUDE_DIR:" in
+				*":${p%/*}:"*) continue ;;
+			esac
 			printf '%s\n' "$p"
 		done
 	done
@@ -182,14 +186,24 @@ find_repo() {
 
 # File helpers
 
+indexfiles() {
+	GIT_INDEX_FILE=$3 git -C "$1" read-tree "$2" || return 1
+	mkdir "$3.ignores"
+	GIT_INDEX_FILE=$3 git -C "$1" ls-files -z -- ':(glob)**/.rookignore' |
+		GIT_INDEX_FILE=$3 git -C "$1" checkout-index -z --stdin --prefix="$3.ignores/"
+	GIT_INDEX_FILE=$3 git -C "$3.ignores" --git-dir="$1/.git" --work-tree=. \
+		ls-files -z --cached --ignored --exclude-per-directory=.rookignore |
+		GIT_INDEX_FILE=$3 git -C "$1" update-index -z --force-remove --stdin
+}
+
 lockfiles() {
-	git -C "$1" ls-tree -r --name-only "$2" |
+	GIT_INDEX_FILE=$2 git -C "$1" ls-files |
 		grep -E '(^|/)(mix\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|composer\.lock|requirements\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock)$' |
 		grep -vE '(^|/)(node_modules|deps|vendor|_build)/' || true
 }
 
 dockerfiles() {
-	git -C "$1" ls-tree -r --name-only "$2" |
+	GIT_INDEX_FILE=$2 git -C "$1" ls-files |
 		grep -E '(^|/)Dockerfile$' |
 		grep -vE '(^|/)(node_modules|deps|vendor|_build)/' || true
 }
@@ -361,7 +375,7 @@ cmd_scan() {
 
 	mkdir -p "$ROOK_RUNS"
 	dir=$ROOK_RUNS/$(date +%Y-%m-%dT%H%M%S)
-	mkdir "$dir" "$dir/lockfiles" "$dir/images"
+	mkdir "$dir" "$dir/lockfiles" "$dir/images" "$dir/indexes"
 
 	jq -n --arg s "$scope" '{scope: $s}' >"$dir/meta.json"
 	printf '{}' >"$dir/images.json"
@@ -377,7 +391,14 @@ cmd_scan() {
 		fi
 
 		ref=$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD || echo HEAD)
-		paths=$(lockfiles "$repo" "$ref")
+		index=$dir/indexes/$name
+
+		if ! indexfiles "$repo" "$ref" "$index"; then
+			warn "could not read $ref of $name, skipping"
+			continue
+		fi
+
+		paths=$(lockfiles "$repo" "$index")
 
 		printf '%s\n' "$paths" | while read -r path; do
 			[ -n "$path" ] || continue
@@ -390,7 +411,7 @@ cmd_scan() {
 			{repo: $r, lockfiles: (split("\n") | map(select(. != ""))), tools: $tools}
 		' >>"$dir/inventory.jsonl"
 
-		dockerfiles "$repo" "$ref" | while read -r path; do
+		dockerfiles "$repo" "$index" | while read -r path; do
 			git -C "$repo" show "$ref:$path" | resolve_images | while read -r role image; do
 				case "$image" in
 					*'$'*|scratch) warn "skipping base image '$image' of $name/$path"; continue ;;

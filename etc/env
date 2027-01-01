@@ -123,6 +123,7 @@ export ZK_DIR="$HOME/dropbox/zk"
 export JOURNAL_DIR="$HOME/dropbox/journal"
 
 export MEM_IGNORE="rook"
+export ROOK_EXCLUDE_DIR="$HOME/projects/qdentity:$ROOK_EXCLUDE_DIR"
 
 # Optionally configure Helix runtime
 if [ -d "$XDG_DATA_HOME/helix/runtime" ]; then
