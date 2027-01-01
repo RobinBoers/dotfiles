@@ -7,8 +7,8 @@ defaultBranch = trunk
 
 [user]
 name = Robin
-email = robindev2019@outlook.com
-signingKey = B1181BC2D8530F64
+email = robin@geheimesite.nl
+signingKey = 2F75EE28DF70854EE34F180566510931171F8B93
 
 [commit]
 gpgSign = true
