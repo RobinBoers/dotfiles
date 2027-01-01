@@ -64,7 +64,6 @@ There is also a second tailnet, `support.dupunkto.org`, which we use to remote i
 | `november`  | `100.113.201.50`  | linux | Synology NAS                 |
 | `october`   | `100.93.30.19`    | linux | Beelink (Arch Linux)         |
 | `moo`       | `100.116.38.118`  | macOS | personal MacBook             |
-| `beta`      | `100.68.104.72`   | macOS | work MacBook                 |
 | `lambda`    | `100.81.147.31`   | iOS   | iPhone                       |
 | `xi`        | `100.72.128.116`  | iOS   | iPad                         |
 | `alpha`     | `100.96.70.16`    | linux | ThinkPad (Alpine Linux)      |
